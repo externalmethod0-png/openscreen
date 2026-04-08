@@ -9,6 +9,7 @@
 	"hints": {
 		"pressZoom": "按 Z 添加缩放",
 		"pressTrim": "按 T 添加剪辑",
+		"generatedSubtitles": "生成字幕后会显示在这一行",
 		"pressAnnotation": "按 A 添加标注",
 		"pressSpeed": "按 S 添加速度"
 	},
@@ -18,9 +19,14 @@
 		"zoomItem": "缩放 {{index}}",
 		"trimItem": "剪辑 {{index}}",
 		"speedItem": "速度 {{index}}",
+		"subtitleItem": "字幕",
 		"annotationItem": "标注",
 		"imageItem": "图片",
 		"emptyText": "空文本"
+	},
+	"rows": {
+		"subtitles": "字幕",
+		"overlays": "叠层"
 	},
 	"emptyState": {
 		"noVideo": "未加载视频",

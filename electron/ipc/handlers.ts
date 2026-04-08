@@ -18,26 +18,72 @@ import {
 	type RecordingSession,
 	type StoreRecordedSessionInput,
 } from "../../src/lib/recordingSession";
+import { normalizeRecordingPluginIds } from "../../src/lib/recordingPlugins";
+import { normalizeSessionPresetId } from "../../src/lib/sessionPresets";
+import {
+	generateBackgroundRemoverCutout,
+	getBackgroundRemoverDiagnostics,
+	installBackgroundRemoverRuntime,
+} from "../backgroundRemover";
 import { mainT } from "../i18n";
+import { transcribeAudioBufferWithLocalWhisper, transcribeWithLocalWhisper } from "../localWhisper";
 import { RECORDINGS_DIR } from "../main";
+import {
+	connectSocialProvider,
+	disconnectSocialProvider,
+	getSocialPublishingState,
+	publishSocialExport,
+	saveSocialProviderConfig,
+	selectSocialProviderAccount,
+} from "../socialPublishing";
+import {
+	createVst3PluginDescriptor,
+	renderVst3AudioChain,
+	scanSystemVst3Plugins,
+	showVst3PluginEditor,
+} from "../vst3";
 
 const PROJECT_FILE_EXTENSION = "openscreen";
+const BACKGROUND_REMOVER_INSTALL_PROGRESS_CHANNEL = "backgroundremover-install-progress";
 const SHORTCUTS_FILE = path.join(app.getPath("userData"), "shortcuts.json");
 const RECORDING_SESSION_SUFFIX = ".session.json";
 const ALLOWED_IMPORT_VIDEO_EXTENSIONS = new Set([".webm", ".mp4", ".mov", ".avi", ".mkv"]);
+const ALLOWED_IMPORT_AUDIO_EXTENSIONS = new Set([".webm", ".wav", ".mp3", ".m4a", ".ogg", ".opus"]);
+const KEYSEE_EXECUTABLE_NAME = "keysee.exe";
+const ALLOWED_VST3_EXTENSIONS = new Set([".vst3"]);
+
+type KeyseeCandidateSource = "configured" | "bundled" | "sidecar" | "installed";
+
+interface KeyseeCandidatePath {
+	filePath: string;
+	source: KeyseeCandidateSource;
+}
 
 /**
  * Paths explicitly approved by the user via file picker dialogs or project loads.
  * These are added at runtime when the user selects files from outside the default directories.
  */
 const approvedPaths = new Set<string>();
+const ALLOWED_SEGMENTATION_MODEL_EXTENSIONS = new Set([".tflite", ".task"]);
 
 function approveFilePath(filePath: string): void {
 	approvedPaths.add(path.resolve(filePath));
 }
 
 function getAllowedReadDirs(): string[] {
-	return [RECORDINGS_DIR];
+	const dirs = [RECORDINGS_DIR];
+
+	try {
+		if (app.isPackaged) {
+			dirs.push(path.join(process.resourcesPath, "assets"));
+		} else {
+			dirs.push(path.join(app.getAppPath(), "public"));
+		}
+	} catch {
+		// Ignore resolution errors and keep the default recording dir.
+	}
+
+	return dirs;
 }
 
 function isPathWithinDir(filePath: string, dirPath: string): boolean {
@@ -56,8 +102,176 @@ function hasAllowedImportVideoExtension(filePath: string): boolean {
 	return ALLOWED_IMPORT_VIDEO_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
+function isKeyseeExecutablePath(filePath?: string | null): filePath is string {
+	if (typeof filePath !== "string") {
+		return false;
+	}
+
+	const trimmed = filePath.trim();
+	if (!trimmed || path.extname(trimmed).toLowerCase() !== ".exe") {
+		return false;
+	}
+
+	return path.basename(trimmed).toLowerCase() === KEYSEE_EXECUTABLE_NAME;
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+	try {
+		const stats = await fs.stat(filePath);
+		return stats.isFile();
+	} catch {
+		return false;
+	}
+}
+
+async function approveReadableSegmentationModelPath(
+	filePath?: string | null,
+): Promise<string | null> {
+	const normalizedPath = normalizeVideoSourcePath(filePath);
+	if (!normalizedPath) {
+		return null;
+	}
+
+	if (!ALLOWED_SEGMENTATION_MODEL_EXTENSIONS.has(path.extname(normalizedPath).toLowerCase())) {
+		return null;
+	}
+
+	if (!(await fileExists(normalizedPath))) {
+		return null;
+	}
+
+	approveFilePath(normalizedPath);
+	return normalizedPath;
+}
+
+function getKeyseeCandidatePaths(configuredPath?: string | null): KeyseeCandidatePath[] {
+	if (process.platform !== "win32") {
+		return [];
+	}
+
+	const candidates: Array<KeyseeCandidatePath | null> = [
+		configuredPath ? { filePath: configuredPath, source: "configured" } : null,
+		{
+			filePath: path.join(process.resourcesPath, "plugins", "keysee", "Keysee.exe"),
+			source: "bundled",
+		},
+		{
+			filePath: path.join(process.cwd(), "resources", "plugins", "keysee", "Keysee.exe"),
+			source: "bundled",
+		},
+		{
+			filePath: path.join(app.getAppPath(), "resources", "plugins", "keysee", "Keysee.exe"),
+			source: "bundled",
+		},
+		{
+			filePath: path.join(path.dirname(app.getAppPath()), "resources", "plugins", "keysee", "Keysee.exe"),
+			source: "bundled",
+		},
+		{
+			filePath: path.join(path.dirname(app.getPath("exe")), "Keysee.exe"),
+			source: "sidecar",
+		},
+		process.env.LOCALAPPDATA
+			? {
+					filePath: path.join(process.env.LOCALAPPDATA, "Programs", "Keysee", "Keysee.exe"),
+					source: "installed",
+				}
+			: null,
+		process.env.PROGRAMFILES
+			? {
+					filePath: path.join(process.env.PROGRAMFILES, "Keysee", "Keysee.exe"),
+					source: "installed",
+				}
+			: null,
+		process.env["PROGRAMFILES(X86)"]
+			? {
+					filePath: path.join(process.env["PROGRAMFILES(X86)"], "Keysee", "Keysee.exe"),
+					source: "installed",
+				}
+			: null,
+	];
+
+	const unique = new Set<string>();
+	const result: KeyseeCandidatePath[] = [];
+	for (const candidate of candidates) {
+		if (!candidate || !isKeyseeExecutablePath(candidate.filePath)) {
+			continue;
+		}
+		const normalizedPath = path.normalize(candidate.filePath);
+		if (unique.has(normalizedPath)) {
+			continue;
+		}
+		unique.add(normalizedPath);
+		result.push({
+			filePath: normalizedPath,
+			source: candidate.source,
+		});
+	}
+	return result;
+}
+
+async function resolveKeyseeExecutable(configuredPath?: string | null) {
+	if (process.platform !== "win32") {
+		return {
+			supported: false,
+			configuredPath: configuredPath ?? null,
+			resolvedPath: null,
+			exists: false,
+			autoDetected: false,
+			bundled: false,
+			source: null,
+			message: "Keysee integration is currently supported on Windows only.",
+		};
+	}
+
+	const candidates = getKeyseeCandidatePaths(configuredPath);
+
+	for (const candidate of candidates) {
+		if (await fileExists(candidate.filePath)) {
+			return {
+				supported: true,
+				configuredPath: configuredPath ?? null,
+				resolvedPath: candidate.filePath,
+				exists: true,
+				autoDetected:
+					candidate.source !== "configured",
+				bundled: candidate.source === "bundled",
+				source: candidate.source,
+			};
+		}
+	}
+
+	return {
+		supported: true,
+		configuredPath: configuredPath ?? null,
+		resolvedPath: null,
+		exists: false,
+		autoDetected: false,
+		bundled: false,
+		source: null,
+		message: isKeyseeExecutablePath(configuredPath)
+			? "Configured Keysee.exe was not found."
+			: "Keysee runtime was not found. The bundled plugin files or a standard Keysee installation are missing.",
+	};
+}
+
 async function approveReadableVideoPath(
 	filePath?: string | null,
+	trustedDirs?: string[],
+): Promise<string | null> {
+	return approveReadableMediaPath(filePath, "video", trustedDirs);
+}
+
+async function approveReadableAudioPath(
+	filePath?: string | null,
+	trustedDirs?: string[],
+): Promise<string | null> {
+	return approveReadableMediaPath(filePath, "audio", trustedDirs);
+}
+
+async function approveReadableMediaPath(
+	filePath: string | null | undefined,
+	kind: "video" | "audio",
 	trustedDirs?: string[],
 ): Promise<string | null> {
 	const normalizedPath = normalizeVideoSourcePath(filePath);
@@ -69,7 +283,11 @@ async function approveReadableVideoPath(
 		return normalizedPath;
 	}
 
-	if (!hasAllowedImportVideoExtension(normalizedPath)) {
+	const hasAllowedExtension =
+		kind === "video"
+			? hasAllowedImportVideoExtension(normalizedPath)
+			: ALLOWED_IMPORT_AUDIO_EXTENSIONS.has(path.extname(normalizedPath).toLowerCase());
+	if (!hasAllowedExtension) {
 		return null;
 	}
 
@@ -117,6 +335,11 @@ function resolveRecordingOutputPath(fileName: string): string {
 	return path.join(RECORDINGS_DIR, parsedPath.base);
 }
 
+function resolveBackgroundRemoverOutputPath(inputPath: string): string {
+	const parsed = path.parse(inputPath);
+	return path.join(RECORDINGS_DIR, `${parsed.name}.ai-cutout.webm`);
+}
+
 async function getApprovedProjectSession(
 	project: unknown,
 	projectFilePath?: string,
@@ -157,9 +380,35 @@ async function getApprovedProjectSession(
 		throw new Error("Project references an invalid or unsupported webcam video path");
 	}
 
-	return webcamVideoPath
-		? { screenVideoPath, webcamVideoPath, createdAt: Date.now() }
-		: { screenVideoPath, createdAt: Date.now() };
+	const micAudioPath = media.micAudioPath
+		? await approveReadableAudioPath(media.micAudioPath, trustedDirs)
+		: undefined;
+	if (media.micAudioPath && !micAudioPath) {
+		throw new Error("Project references an invalid or unsupported microphone audio path");
+	}
+
+	const systemAudioPath = media.systemAudioPath
+		? await approveReadableAudioPath(media.systemAudioPath, trustedDirs)
+		: undefined;
+	if (media.systemAudioPath && !systemAudioPath) {
+		throw new Error("Project references an invalid or unsupported system audio path");
+	}
+
+	const rawEditor =
+		"editor" in project && project.editor && typeof project.editor === "object"
+			? (project.editor as { webcamSegmentationModelPath?: unknown })
+			: null;
+	if (typeof rawEditor?.webcamSegmentationModelPath === "string") {
+		await approveReadableSegmentationModelPath(rawEditor.webcamSegmentationModelPath);
+	}
+
+	return {
+		screenVideoPath,
+		...(webcamVideoPath ? { webcamVideoPath } : {}),
+		...(micAudioPath ? { micAudioPath } : {}),
+		...(systemAudioPath ? { systemAudioPath } : {}),
+		createdAt: Date.now(),
+	};
 }
 
 type SelectedSource = {
@@ -170,6 +419,41 @@ type SelectedSource = {
 let selectedSource: SelectedSource | null = null;
 let currentProjectPath: string | null = null;
 let currentRecordingSession: RecordingSession | null = null;
+
+async function ensureSelectedSource(): Promise<SelectedSource | null> {
+	if (selectedSource) {
+		return selectedSource;
+	}
+
+	try {
+		const primaryDisplay = screen.getPrimaryDisplay();
+		const sources = await desktopCapturer.getSources({
+			types: ["screen"],
+			thumbnailSize: { width: 1, height: 1 },
+			fetchWindowIcons: false,
+		});
+		const preferredSource =
+			sources.find((source) => Number(source.display_id) === primaryDisplay.id) ??
+			sources.find((source) => source.id.startsWith("screen:")) ??
+			sources[0];
+
+		if (!preferredSource) {
+			return null;
+		}
+
+		selectedSource = {
+			id: preferredSource.id,
+			name: preferredSource.name,
+			display_id: preferredSource.display_id,
+			thumbnail: null,
+			appIcon: null,
+		};
+		return selectedSource;
+	} catch (error) {
+		console.warn("Unable to auto-select a default screen source:", error);
+		return null;
+	}
+}
 
 function normalizePath(filePath: string) {
 	return path.resolve(filePath);
@@ -240,6 +524,18 @@ async function loadRecordedSessionForVideoPath(
 							normalizeVideoSourcePath(session.webcamVideoPath) ?? session.webcamVideoPath,
 					}
 				: {}),
+			...(session.micAudioPath
+				? {
+						micAudioPath:
+							normalizeVideoSourcePath(session.micAudioPath) ?? session.micAudioPath,
+					}
+				: {}),
+			...(session.systemAudioPath
+				? {
+						systemAudioPath:
+							normalizeVideoSourcePath(session.systemAudioPath) ?? session.systemAudioPath,
+					}
+				: {}),
 		};
 
 		const targetPath = normalizePath(normalizedVideoPath);
@@ -259,6 +555,10 @@ async function storeRecordedSessionFiles(payload: StoreRecordedSessionInput) {
 		typeof payload.createdAt === "number" && Number.isFinite(payload.createdAt)
 			? payload.createdAt
 			: Date.now();
+	const plugins = normalizeRecordingPluginIds(payload.plugins);
+	const presetId = normalizeSessionPresetId(payload.presetId);
+	const markers =
+		Array.isArray(payload.markers) && payload.markers.length > 0 ? payload.markers : undefined;
 	const screenVideoPath = resolveRecordingOutputPath(payload.screen.fileName);
 	await fs.writeFile(screenVideoPath, Buffer.from(payload.screen.videoData));
 
@@ -268,9 +568,28 @@ async function storeRecordedSessionFiles(payload: StoreRecordedSessionInput) {
 		await fs.writeFile(webcamVideoPath, Buffer.from(payload.webcam.videoData));
 	}
 
-	const session: RecordingSession = webcamVideoPath
-		? { screenVideoPath, webcamVideoPath, createdAt }
-		: { screenVideoPath, createdAt };
+	let micAudioPath: string | undefined;
+	if (payload.mic) {
+		micAudioPath = resolveRecordingOutputPath(payload.mic.fileName);
+		await fs.writeFile(micAudioPath, Buffer.from(payload.mic.audioData));
+	}
+
+	let systemAudioPath: string | undefined;
+	if (payload.system) {
+		systemAudioPath = resolveRecordingOutputPath(payload.system.fileName);
+		await fs.writeFile(systemAudioPath, Buffer.from(payload.system.audioData));
+	}
+
+	const session: RecordingSession = {
+		screenVideoPath,
+		...(webcamVideoPath ? { webcamVideoPath } : {}),
+		...(micAudioPath ? { micAudioPath } : {}),
+		...(systemAudioPath ? { systemAudioPath } : {}),
+		createdAt,
+		plugins,
+		presetId,
+		...(markers ? { markers } : {}),
+	};
 	setCurrentRecordingSessionState(session);
 	currentProjectPath = null;
 
@@ -376,8 +695,8 @@ export function registerIpcHandlers(
 		return selectedSource;
 	});
 
-	ipcMain.handle("get-selected-source", () => {
-		return selectedSource;
+	ipcMain.handle("get-selected-source", async () => {
+		return await ensureSelectedSource();
 	});
 
 	ipcMain.handle("request-camera-access", async () => {
@@ -648,6 +967,7 @@ export function registerIpcHandlers(
 			}
 
 			await fs.writeFile(result.filePath, Buffer.from(videoData));
+			approveFilePath(result.filePath);
 
 			return {
 				success: true,
@@ -728,6 +1048,72 @@ export function registerIpcHandlers(
 			}
 		}
 	});
+
+	ipcMain.handle("get-social-publishing-state", async () => {
+		return await getSocialPublishingState();
+	});
+
+	ipcMain.handle(
+		"save-social-provider-config",
+		async (
+			_,
+			providerId: import("../../src/lib/socialPublishing").SocialProviderId,
+			config: import("../../src/lib/socialPublishing").SocialProviderConfigRecord,
+		) => {
+			return await saveSocialProviderConfig(providerId, config);
+		},
+	);
+
+	ipcMain.handle(
+		"connect-social-provider",
+		async (_, providerId: import("../../src/lib/socialPublishing").SocialProviderId) => {
+			return await connectSocialProvider(providerId);
+		},
+	);
+
+	ipcMain.handle(
+		"disconnect-social-provider",
+		async (_, providerId: import("../../src/lib/socialPublishing").SocialProviderId) => {
+			return await disconnectSocialProvider(providerId);
+		},
+	);
+
+	ipcMain.handle(
+		"select-social-provider-account",
+		async (
+			_,
+			providerId: import("../../src/lib/socialPublishing").SocialProviderId,
+			accountId: string,
+		) => {
+			return await selectSocialProviderAccount(providerId, accountId);
+		},
+	);
+
+	ipcMain.handle(
+		"publish-social-export",
+		async (_, request: import("../../src/lib/socialPublishing").SocialPublishRequest) => {
+			const approvedPath = await approveReadableVideoPath(request.filePath);
+			if (!approvedPath || path.extname(approvedPath).toLowerCase() !== ".mp4") {
+				return {
+					success: false,
+					results: request.providers.map((providerId) => ({
+						providerId,
+						success: false,
+						stage: "failed" as const,
+						attemptCount: 0,
+						retryable: false,
+						error: "Social publishing is limited to approved MP4 exports.",
+						logs: [],
+					})),
+				};
+			}
+
+			return await publishSocialExport({
+				...request,
+				filePath: approvedPath,
+			});
+		},
+	);
 
 	ipcMain.handle(
 		"save-project-file",
@@ -888,6 +1274,12 @@ export function registerIpcHandlers(
 			if (restoredSession.webcamVideoPath) {
 				approveFilePath(restoredSession.webcamVideoPath);
 			}
+			if (restoredSession.micAudioPath) {
+				approveFilePath(restoredSession.micAudioPath);
+			}
+			if (restoredSession.systemAudioPath) {
+				approveFilePath(restoredSession.systemAudioPath);
+			}
 			setCurrentRecordingSessionState(restoredSession);
 		} else {
 			setCurrentRecordingSessionState({
@@ -912,6 +1304,468 @@ export function registerIpcHandlers(
 
 	ipcMain.handle("get-platform", () => {
 		return process.platform;
+	});
+
+	ipcMain.handle("get-keysee-plugin-status", async (_, configuredPath?: string | null) => {
+		return await resolveKeyseeExecutable(configuredPath);
+	});
+
+	ipcMain.handle("select-keysee-executable", async () => {
+		if (process.platform !== "win32") {
+			return {
+				success: false,
+				canceled: false,
+				message: "Keysee integration is currently supported on Windows only.",
+			};
+		}
+
+		try {
+			const result = await dialog.showOpenDialog({
+				title: "Select Keysee.exe",
+				properties: ["openFile"],
+				filters: [{ name: "Keysee executable", extensions: ["exe"] }],
+			});
+
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+
+			const selectedPath = result.filePaths[0];
+			if (!isKeyseeExecutablePath(selectedPath)) {
+				return {
+					success: false,
+					canceled: false,
+					message: "Please select the app executable named Keysee.exe, not the installer.",
+				};
+			}
+
+			return { success: true, path: selectedPath };
+		} catch (error) {
+			console.error("Failed to select Keysee executable:", error);
+			return {
+				success: false,
+				canceled: false,
+				message: "Failed to open the Keysee file picker.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle("select-whisper-model-path", async () => {
+		try {
+			const result = await dialog.showOpenDialog({
+				title: "Select Whisper Model",
+				properties: ["openFile"],
+				filters: [
+					{ name: "Whisper GGML model", extensions: ["bin"] },
+					{ name: "All files", extensions: ["*"] },
+				],
+			});
+
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+
+			return { success: true, path: path.resolve(result.filePaths[0]) };
+		} catch (error) {
+			console.error("Failed to select Whisper model path:", error);
+			return {
+				success: false,
+				canceled: false,
+				message: "Failed to open the Whisper model picker.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle("select-webcam-background-image", async () => {
+		try {
+			const result = await dialog.showOpenDialog({
+				title: "Select Webcam Background Image",
+				properties: ["openFile"],
+				filters: [
+					{ name: "Image files", extensions: ["png", "jpg", "jpeg", "webp", "gif"] },
+					{ name: "All files", extensions: ["*"] },
+				],
+			});
+
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+
+			const selectedPath = path.resolve(result.filePaths[0]);
+			approveFilePath(selectedPath);
+			return { success: true, path: selectedPath };
+		} catch (error) {
+			console.error("Failed to select webcam background image:", error);
+			return {
+				success: false,
+				canceled: false,
+				message: "Failed to open the webcam background image picker.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle("select-webcam-background-video", async () => {
+		try {
+			const result = await dialog.showOpenDialog({
+				title: "Select Webcam Background Video",
+				properties: ["openFile"],
+				filters: [
+					{ name: "Video files", extensions: ["mp4", "webm", "mov", "m4v"] },
+					{ name: "All files", extensions: ["*"] },
+				],
+			});
+
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+
+			const selectedPath = path.resolve(result.filePaths[0]);
+			approveFilePath(selectedPath);
+			return { success: true, path: selectedPath };
+		} catch (error) {
+			console.error("Failed to select webcam background video:", error);
+			return {
+				success: false,
+				canceled: false,
+				message: "Failed to open the webcam background video picker.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle("select-webcam-segmentation-model", async () => {
+		try {
+			const result = await dialog.showOpenDialog({
+				title: "Select Webcam Segmentation Model",
+				properties: ["openFile"],
+				filters: [
+					{ name: "Segmentation model", extensions: ["tflite", "task"] },
+					{ name: "All files", extensions: ["*"] },
+				],
+			});
+
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+
+			const selectedPath = path.resolve(result.filePaths[0]);
+			approveFilePath(selectedPath);
+			return { success: true, path: selectedPath };
+		} catch (error) {
+			console.error("Failed to select webcam segmentation model:", error);
+			return {
+				success: false,
+				canceled: false,
+				message: "Failed to open the webcam segmentation model picker.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle("scan-vst3-plugins", async () => {
+		try {
+			return {
+				success: true,
+				plugins: await scanSystemVst3Plugins(),
+			};
+		} catch (error) {
+			console.error("Failed to scan VST3 plugins:", error);
+			return {
+				success: false,
+				message: "Failed to scan VST3 plugins",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle("select-vst3-plugin", async () => {
+		try {
+			const result = await dialog.showOpenDialog({
+				title: "Select VST3 Plugin",
+				properties: ["openFile", "openDirectory"],
+				filters: [{ name: "VST3 plugin", extensions: ["vst3"] }],
+			});
+
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+
+			const selectedPath = path.resolve(result.filePaths[0]);
+			if (!ALLOWED_VST3_EXTENSIONS.has(path.extname(selectedPath).toLowerCase())) {
+				return {
+					success: false,
+					canceled: false,
+					message: "Selected path is not a .vst3 plugin",
+				};
+			}
+
+			const plugin = await createVst3PluginDescriptor(selectedPath, "custom");
+			if (!plugin) {
+				return {
+					success: false,
+					canceled: false,
+					message: "The selected VST3 plugin could not be read",
+				};
+			}
+
+			approveFilePath(selectedPath);
+			return {
+				success: true,
+				plugin,
+			};
+		} catch (error) {
+			console.error("Failed to select VST3 plugin:", error);
+			return {
+				success: false,
+				canceled: false,
+				message: "Failed to open the VST3 plugin picker.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle(
+		"show-vst3-plugin-editor",
+		async (_, pluginPath: string, parameters: unknown[]) => {
+			try {
+				const selectedPath = path.resolve(pluginPath);
+				if (!ALLOWED_VST3_EXTENSIONS.has(path.extname(selectedPath).toLowerCase())) {
+					return {
+						success: false,
+						message: "Selected path is not a .vst3 plugin",
+					};
+				}
+
+				const result = await showVst3PluginEditor(
+					selectedPath,
+					Array.isArray(parameters)
+						? (parameters as import("../../src/components/video-editor/types").AudioPluginParameterState[])
+						: [],
+				);
+				approveFilePath(selectedPath);
+				return {
+					success: true,
+					plugin: result.plugin,
+					parameters: result.parameters,
+				};
+			} catch (error) {
+				console.error("Failed to open the VST3 plugin editor:", error);
+				return {
+					success: false,
+					message: "Failed to open the VST3 plugin editor.",
+					error: String(error),
+				};
+			}
+		},
+	);
+
+	ipcMain.handle(
+		"render-vst3-audio-chain",
+		async (_, inputPath: string, plugins: unknown[]) => {
+			try {
+				const approvedInputPath = await approveReadableAudioPath(inputPath);
+				if (!approvedInputPath) {
+					return {
+						success: false,
+						message: "The microphone audio source is not available for VST3 rendering.",
+					};
+				}
+
+				const result = await renderVst3AudioChain(
+					approvedInputPath,
+					Array.isArray(plugins)
+						? (plugins as import("../../src/components/video-editor/types").AudioPluginInstance[])
+						: [],
+				);
+				if (result.success && result.path) {
+					approveFilePath(result.path);
+				}
+				return result;
+			} catch (error) {
+				console.error("Failed to render the VST3 audio chain:", error);
+				return {
+					success: false,
+					message: "Failed to render the VST3 audio chain.",
+					error: String(error),
+				};
+			}
+		},
+	);
+
+	ipcMain.handle("get-backgroundremover-diagnostics", async () => {
+		return await getBackgroundRemoverDiagnostics();
+	});
+
+	ipcMain.handle("install-backgroundremover-runtime", async (event) => {
+		const sender = event.sender;
+		return await installBackgroundRemoverRuntime((progress) => {
+			if (!sender.isDestroyed()) {
+				sender.send(BACKGROUND_REMOVER_INSTALL_PROGRESS_CHANNEL, progress);
+			}
+		});
+	});
+
+	ipcMain.handle("generate-backgroundremover-webcam-cutout", async (_, inputPath: string) => {
+		try {
+			const approvedPath = await approveReadableVideoPath(inputPath);
+			if (!approvedPath) {
+				return {
+					success: false,
+					message: "The selected webcam source is not available for AI cutout processing.",
+				};
+			}
+
+			const outputPath = resolveBackgroundRemoverOutputPath(approvedPath);
+			const diagnostics = await getBackgroundRemoverDiagnostics();
+			const result = await generateBackgroundRemoverCutout({
+				inputPath: approvedPath,
+				outputPath,
+				model: "u2net_human_seg",
+				gpuBatchSize: diagnostics.recommendedGpuBatchSize,
+				workers: diagnostics.recommendedWorkers,
+			});
+
+			if (!result.success || !result.path) {
+				return {
+					success: false,
+					message: result.message || "Failed to generate the AI webcam cutout.",
+					error: result.error,
+					diagnostics: result.diagnostics ?? diagnostics,
+				};
+			}
+
+			approveFilePath(result.path);
+			return {
+				success: true,
+				path: result.path,
+				message: "AI webcam cutout generated successfully.",
+				diagnostics: result.diagnostics ?? diagnostics,
+			};
+		} catch (error) {
+			console.error("Failed to generate backgroundremover webcam cutout:", error);
+			return {
+				success: false,
+				message: "Failed to generate the AI webcam cutout.",
+				error: String(error),
+			};
+		}
+	});
+
+	ipcMain.handle(
+		"transcribe-with-local-whisper",
+		async (_, mediaPath: string, modelPath: string, language?: string | null) => {
+			try {
+				const approvedMediaPath = await approveReadableVideoPath(mediaPath);
+				if (!approvedMediaPath) {
+					return {
+						success: false,
+						message: "The selected video path is not available for local Whisper transcription.",
+					};
+				}
+
+				if (typeof modelPath !== "string" || !modelPath.trim()) {
+					return {
+						success: false,
+						message: "A local Whisper model file must be selected first.",
+					};
+				}
+
+				const output = await transcribeWithLocalWhisper(modelPath, approvedMediaPath, language);
+
+				return {
+					success: true,
+					text: output.text,
+					chunks: output.chunks ?? [],
+				};
+			} catch (error) {
+				console.error("Failed to transcribe with local Whisper:", error);
+				return {
+					success: false,
+					message:
+						error instanceof Error ? error.message : "Failed to transcribe with local Whisper.",
+					error: String(error),
+				};
+			}
+		},
+	);
+
+	ipcMain.handle(
+		"transcribe-audio-with-local-whisper",
+		async (_, audioData: ArrayBuffer, modelPath: string, language?: string | null) => {
+			try {
+				if (!(audioData instanceof ArrayBuffer) || audioData.byteLength === 0) {
+					return {
+						success: false,
+						message: "No decoded audio was provided for local Whisper transcription.",
+					};
+				}
+
+				if (typeof modelPath !== "string" || !modelPath.trim()) {
+					return {
+						success: false,
+						message: "A local Whisper model file must be selected first.",
+					};
+				}
+
+				const output = await transcribeAudioBufferWithLocalWhisper(
+					modelPath,
+					audioData,
+					language,
+				);
+
+				return {
+					success: true,
+					text: output.text,
+					chunks: output.chunks ?? [],
+				};
+			} catch (error) {
+				console.error("Failed to transcribe audio with local Whisper:", error);
+				return {
+					success: false,
+					message:
+						error instanceof Error
+							? error.message
+							: "Failed to transcribe decoded audio with local Whisper.",
+					error: String(error),
+				};
+			}
+		},
+	);
+
+	ipcMain.handle("launch-keysee-plugin", async (_, configuredPath?: string | null) => {
+		try {
+			const resolved = await resolveKeyseeExecutable(configuredPath);
+			if (!resolved.supported || !resolved.resolvedPath) {
+				return {
+					success: false,
+					message: resolved.message ?? "Keysee.exe is not available.",
+				};
+			}
+
+			const launchError = await shell.openPath(resolved.resolvedPath);
+			if (launchError) {
+				return {
+					success: false,
+					message: launchError,
+				};
+			}
+
+			return {
+				success: true,
+				path: resolved.resolvedPath,
+				autoDetected: resolved.autoDetected,
+			};
+		} catch (error) {
+			console.error("Failed to launch Keysee:", error);
+			return {
+				success: false,
+				message: "Failed to launch Keysee.",
+				error: String(error),
+			};
+		}
 	});
 
 	ipcMain.handle("get-shortcuts", async () => {

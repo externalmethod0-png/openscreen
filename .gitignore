@@ -30,3 +30,10 @@ release/**
 # Playwright
 test-results
 playwright-report/
+
+# Local temp/debug artifacts
+.cache/
+scripts/__pycache__/
+tmp-backgroundremover-test/
+tmp-subtitle-smoke/
+tmp-whisper-debug/

@@ -27,10 +27,14 @@
 		"test:watch": "vitest",
 		"build-vite": "tsc && vite build",
 		"test:e2e": "playwright test",
-		"prepare": "husky"
+		"prepare": "husky",
+		"bgremover:install": "powershell -ExecutionPolicy Bypass -File scripts/install-backgroundremover-runtime.ps1",
+		"bgremover:diagnostics": "powershell -ExecutionPolicy Bypass -File scripts/run-backgroundremover-diagnostics.ps1"
 	},
 	"dependencies": {
 		"@fix-webm-duration/fix": "^1.0.1",
+		"@huggingface/transformers": "^4.0.1",
+		"@mediapipe/tasks-vision": "^0.10.34",
 		"@pixi/filter-drop-shadow": "^5.2.0",
 		"@radix-ui/react-accordion": "^1.2.12",
 		"@radix-ui/react-dialog": "^1.1.15",

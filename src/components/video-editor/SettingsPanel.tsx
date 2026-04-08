@@ -1,21 +1,21 @@
-import Block from "@uiw/react-color-block";
 import {
+	Captions,
 	Bug,
 	Crop,
 	Download,
 	Film,
+	FolderOpen,
 	Image,
 	Lock,
-	Palette,
+	LoaderCircle,
 	Sparkles,
 	Star,
+	Scissors,
 	Trash2,
 	Unlock,
-	Upload,
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
 	Accordion,
 	AccordionContent,
@@ -32,66 +32,55 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useScopedT } from "@/contexts/I18nContext";
-import { getAssetPath } from "@/lib/assetPath";
+import type { AudioLoudnessSuggestion } from "@/lib/audioLoudness";
+import type {
+	BackgroundRemoverDiagnostics,
+	BackgroundRemoverInstallProgress,
+} from "@/lib/backgroundRemover";
+import { CTA_TEMPLATES, type CtaTemplateId } from "@/lib/ctaTemplates";
 import { WEBCAM_LAYOUT_PRESETS } from "@/lib/compositeLayout";
 import type { ExportFormat, ExportQuality, GifFrameRate, GifSizePreset } from "@/lib/exporter";
 import { GIF_FRAME_RATES, GIF_SIZE_PRESETS } from "@/lib/exporter";
+import { SUBTITLE_STYLE_PRESETS, type SubtitleStylePresetId } from "@/lib/subtitles";
+import {
+	SUBTITLE_TIMING_OVERLAY_TEMPLATES,
+	type SubtitleTimingOverlayTemplateId,
+} from "@/lib/subtitleTimingOverlays";
 import { cn } from "@/lib/utils";
+import { DEFAULT_WEBCAM_SEGMENTATION_MODEL_PATH } from "@/lib/webcamBackground";
 import { type AspectRatio, isPortraitAspectRatio } from "@/utils/aspectRatioUtils";
 import { getTestId } from "@/utils/getTestId";
 import { AnnotationSettingsPanel } from "./AnnotationSettingsPanel";
 import { CropControl } from "./CropControl";
 import { KeyboardShortcutsHelp } from "./KeyboardShortcutsHelp";
+import { SocialPublishPanel } from "./SocialPublishPanel";
+import {
+	formatPlaybackSpeedLabel,
+	MAX_PLAYBACK_SPEED,
+	MIN_PLAYBACK_SPEED,
+	SPEED_OPTIONS,
+} from "./types";
 import type {
 	AnnotationRegion,
 	AnnotationType,
+	AudioDuckingSettings,
+	AudioTrackId,
+	AudioTrackMixSettings,
 	CropRegion,
 	FigureData,
 	PlaybackSpeed,
+	SafeZonePreset,
+	ScreenFramingMode,
+	WebcamBackgroundMode,
 	WebcamLayoutPreset,
 	WebcamMaskShape,
+	WebcamStackPosition,
 	ZoomDepth,
 	ZoomFocusMode,
 } from "./types";
-import { SPEED_OPTIONS } from "./types";
-
-const WALLPAPER_COUNT = 18;
-const WALLPAPER_RELATIVE = Array.from(
-	{ length: WALLPAPER_COUNT },
-	(_, i) => `wallpapers/wallpaper${i + 1}.jpg`,
-);
-const GRADIENTS = [
-	"linear-gradient( 111.6deg,  rgba(114,167,232,1) 9.4%, rgba(253,129,82,1) 43.9%, rgba(253,129,82,1) 54.8%, rgba(249,202,86,1) 86.3% )",
-	"linear-gradient(120deg, #d4fc79 0%, #96e6a1 100%)",
-	"radial-gradient( circle farthest-corner at 3.2% 49.6%,  rgba(80,12,139,0.87) 0%, rgba(161,10,144,0.72) 83.6% )",
-	"linear-gradient( 111.6deg,  rgba(0,56,68,1) 0%, rgba(163,217,185,1) 51.5%, rgba(231, 148, 6, 1) 88.6% )",
-	"linear-gradient( 107.7deg,  rgba(235,230,44,0.55) 8.4%, rgba(252,152,15,1) 90.3% )",
-	"linear-gradient( 91deg,  rgba(72,154,78,1) 5.2%, rgba(251,206,70,1) 95.9% )",
-	"radial-gradient( circle farthest-corner at 10% 20%,  rgba(2,37,78,1) 0%, rgba(4,56,126,1) 19.7%, rgba(85,245,221,1) 100.2% )",
-	"linear-gradient( 109.6deg,  rgba(15,2,2,1) 11.2%, rgba(36,163,190,1) 91.1% )",
-	"linear-gradient(135deg, #FBC8B4, #2447B1)",
-	"linear-gradient(109.6deg, #F635A6, #36D860)",
-	"linear-gradient(90deg, #FF0101, #4DFF01)",
-	"linear-gradient(315deg, #EC0101, #5044A9)",
-	"linear-gradient(45deg, #ff9a9e 0%, #fad0c4 99%, #fad0c4 100%)",
-	"linear-gradient(to top, #a18cd1 0%, #fbc2eb 100%)",
-	"linear-gradient(to right, #ff8177 0%, #ff867a 0%, #ff8c7f 21%, #f99185 52%, #cf556c 78%, #b12a5b 100%)",
-	"linear-gradient(120deg, #84fab0 0%, #8fd3f4 100%)",
-	"linear-gradient(to right, #4facfe 0%, #00f2fe 100%)",
-	"linear-gradient(to top, #fcc5e4 0%, #fda34b 15%, #ff7882 35%, #c8699e 52%, #7046aa 71%, #0c1db8 87%, #020f75 100%)",
-	"linear-gradient(to right, #fa709a 0%, #fee140 100%)",
-	"linear-gradient(to top, #30cfd0 0%, #330867 100%)",
-	"linear-gradient(to top, #c471f5 0%, #fa71cd 100%)",
-	"linear-gradient(to right, #f78ca0 0%, #f9748f 19%, #fd868c 60%, #fe9a8b 100%)",
-	"linear-gradient(to top, #48c6ef 0%, #6f86d6 100%)",
-	"linear-gradient(to right, #0acffe 0%, #495aff 100%)",
-];
 
 interface SettingsPanelProps {
-	selected: string;
-	onWallpaperChange: (path: string) => void;
 	selectedZoomDepth?: ZoomDepth | null;
 	onZoomDepthChange?: (depth: ZoomDepth) => void;
 	selectedZoomFocusMode?: ZoomFocusMode | null;
@@ -105,6 +94,8 @@ interface SettingsPanelProps {
 	onShadowChange?: (intensity: number) => void;
 	onShadowCommit?: () => void;
 	showBlur?: boolean;
+	mouseSpotlightEnabled?: boolean;
+	onMouseSpotlightEnabledChange?: (enabled: boolean) => void;
 	onBlurChange?: (showBlur: boolean) => void;
 	motionBlurAmount?: number;
 	onMotionBlurChange?: (amount: number) => void;
@@ -132,8 +123,22 @@ interface SettingsPanelProps {
 	onGifSizePresetChange?: (preset: GifSizePreset) => void;
 	gifOutputDimensions?: { width: number; height: number };
 	onExport?: () => void;
+	whisperModelPath?: string | null;
+	onSelectWhisperModel?: () => void;
+	onGenerateSubtitles?: () => void;
+	isGeneratingSubtitles?: boolean;
+	generatedSubtitleCount?: number;
+	onApplySubtitleStylePreset?: (presetId: SubtitleStylePresetId) => void;
+	onMergeSubtitleFragments?: () => void;
+	onSplitSubtitleLines?: () => void;
+	onReplaceSubtitleTerms?: () => void;
+	onCleanupSubtitlePunctuation?: () => void;
+	onInsertSubtitleTimingOverlay?: (templateId: SubtitleTimingOverlayTemplateId) => void;
+	onInsertCtaTemplate?: (templateId: CtaTemplateId) => void;
 	unsavedExport?: { arrayBuffer: ArrayBuffer; fileName: string; format: string } | null;
 	onSaveUnsavedExport?: () => void;
+	exportedFilePath?: string | null;
+	onShowExportedFile?: () => void;
 	selectedAnnotationId?: string | null;
 	annotationRegions?: AnnotationRegion[];
 	onAnnotationContentChange?: (id: string, content: string) => void;
@@ -148,8 +153,104 @@ interface SettingsPanelProps {
 	hasWebcam?: boolean;
 	webcamLayoutPreset?: WebcamLayoutPreset;
 	onWebcamLayoutPresetChange?: (preset: WebcamLayoutPreset) => void;
+	webcamBackgroundMode?: WebcamBackgroundMode;
+	webcamCutoutBackend?: import("./types").WebcamCutoutBackend;
+	webcamAiCutoutVideoPath?: string | null;
+	backgroundRemoverDiagnostics?: BackgroundRemoverDiagnostics | null;
+	isLoadingBackgroundRemoverDiagnostics?: boolean;
+	backgroundRemoverInstallProgress?: BackgroundRemoverInstallProgress | null;
+	isInstallingBackgroundRemover?: boolean;
+	isGeneratingWebcamAiCutout?: boolean;
+	onRefreshBackgroundRemoverDiagnostics?: () => void;
+	onInstallBackgroundRemover?: () => void;
+	onGenerateWebcamAiCutout?: () => void;
+	onWebcamCutoutBackendChange?: (
+		backend: import("./types").WebcamCutoutBackend,
+	) => void;
+	onWebcamBackgroundModeChange?: (mode: WebcamBackgroundMode) => void;
+	webcamBackgroundImagePath?: string | null;
+	webcamBackgroundVideoPath?: string | null;
+	webcamSegmentationModelPath?: string | null;
+	onSelectWebcamBackgroundImage?: () => void;
+	onSelectWebcamBackgroundVideo?: () => void;
+	onSelectWebcamSegmentationModel?: () => void;
+	onClearWebcamBackgroundImage?: () => void;
+	onClearWebcamBackgroundVideo?: () => void;
+	onClearWebcamSegmentationModel?: () => void;
 	webcamMaskShape?: import("./types").WebcamMaskShape;
 	onWebcamMaskShapeChange?: (shape: import("./types").WebcamMaskShape) => void;
+	webcamContentPosition?: import("./types").WebcamContentPosition;
+	onWebcamContentPositionChange?: (position: import("./types").WebcamContentPosition) => void;
+	onWebcamContentPositionCommit?: () => void;
+	webcamScale?: number;
+	onWebcamScaleChange?: (scale: number) => void;
+	onWebcamScaleCommit?: () => void;
+	webcamNoiseReduction?: number;
+	onWebcamNoiseReductionChange?: (value: number) => void;
+	onWebcamNoiseReductionCommit?: () => void;
+	webcamCutoutThreshold?: number;
+	onWebcamCutoutThresholdChange?: (value: number) => void;
+	onWebcamCutoutThresholdCommit?: () => void;
+	webcamCutoutFeather?: number;
+	onWebcamCutoutFeatherChange?: (value: number) => void;
+	onWebcamCutoutFeatherCommit?: () => void;
+	webcamCutoutBlurStrength?: number;
+	onWebcamCutoutBlurStrengthChange?: (value: number) => void;
+	onWebcamCutoutBlurStrengthCommit?: () => void;
+	webcamSegmentationQuality?: import("./types").WebcamSegmentationQuality;
+	onWebcamSegmentationQualityChange?: (
+		quality: import("./types").WebcamSegmentationQuality,
+	) => void;
+	webcamStackPosition?: WebcamStackPosition;
+	onWebcamStackPositionChange?: (position: WebcamStackPosition) => void;
+	screenFramingMode?: ScreenFramingMode;
+	onScreenFramingModeChange?: (mode: ScreenFramingMode) => void;
+	safeZonePreset?: SafeZonePreset;
+	onSafeZonePresetChange?: (preset: SafeZonePreset) => void;
+	hasMicAudio?: boolean;
+	hasSystemAudio?: boolean;
+	micAudio?: AudioTrackMixSettings;
+	systemAudio?: AudioTrackMixSettings;
+	micWaveformLoading?: boolean;
+	systemWaveformLoading?: boolean;
+	micLoudnessSuggestion?: AudioLoudnessSuggestion | null;
+	systemLoudnessSuggestion?: AudioLoudnessSuggestion | null;
+	selectedAudioTrackId?: AudioTrackId | null;
+	selectedTrimDurationMs?: number | null;
+	micSilenceRegionCount?: number;
+	systemSilenceRegionCount?: number;
+	isAnalyzingDeadAir?: boolean;
+	onApplyLoudnessLeveling?: (trackId: AudioTrackId) => void;
+	onApplyLoudnessLevelingToAll?: () => void;
+	onMuteSelection?: () => void;
+	onFadeInSelection?: () => void;
+	onFadeOutSelection?: () => void;
+	onRemoveDeadAir?: () => void;
+	trimRegionCount?: number;
+	onAutoFadeAroundCuts?: () => void;
+	availableVst3Plugins?: import("./types").Vst3PluginDescriptor[];
+	selectedAvailableVst3PluginId?: string | null;
+	isScanningVst3Plugins?: boolean;
+	onSelectedAvailableVst3PluginIdChange?: (pluginId: string | null) => void;
+	onRefreshVst3Plugins?: () => void;
+	onPickCustomVst3Plugin?: () => void;
+	onAddSelectedVst3PluginToMicChain?: () => void;
+	onToggleMicPluginChainEnabled?: (enabled: boolean) => void;
+	onToggleMicVst3PluginEnabled?: (pluginId: string, enabled: boolean) => void;
+	onToggleMicVst3PluginBypass?: (pluginId: string, bypassed: boolean) => void;
+	onOpenMicVst3PluginEditor?: (pluginId: string) => void;
+	onRemoveMicVst3Plugin?: (pluginId: string) => void;
+	isOpeningMicVst3PluginId?: string | null;
+	isRenderingMicVst3Audio?: boolean;
+	micVst3RenderStatusMessage?: string | null;
+	micVst3RenderError?: string | null;
+	onAudioTrackEnabledChange?: (trackId: AudioTrackId, enabled: boolean) => void;
+	onAudioTrackBaseGainChange?: (trackId: AudioTrackId, gain: number) => void;
+	onAudioTrackBaseGainCommit?: () => void;
+	onAddAudioAutomationPoint?: (trackId: AudioTrackId) => void;
+	audioDucking?: AudioDuckingSettings;
+	onAudioDuckingChange?: (patch: Partial<AudioDuckingSettings>, live?: boolean) => void;
+	onAudioDuckingCommit?: () => void;
 }
 
 export default SettingsPanel;
@@ -164,8 +265,6 @@ const ZOOM_DEPTH_OPTIONS: Array<{ depth: ZoomDepth; label: string }> = [
 ];
 
 export function SettingsPanel({
-	selected,
-	onWallpaperChange,
 	selectedZoomDepth,
 	onZoomDepthChange,
 	selectedZoomFocusMode,
@@ -179,6 +278,8 @@ export function SettingsPanel({
 	onShadowChange,
 	onShadowCommit,
 	showBlur,
+	mouseSpotlightEnabled = false,
+	onMouseSpotlightEnabledChange,
 	onBlurChange,
 	motionBlurAmount = 0,
 	onMotionBlurChange,
@@ -205,8 +306,22 @@ export function SettingsPanel({
 	onGifSizePresetChange,
 	gifOutputDimensions = { width: 1280, height: 720 },
 	onExport,
+	whisperModelPath,
+	onSelectWhisperModel,
+	onGenerateSubtitles,
+	isGeneratingSubtitles = false,
+	generatedSubtitleCount = 0,
+	onApplySubtitleStylePreset,
+	onMergeSubtitleFragments,
+	onSplitSubtitleLines,
+	onReplaceSubtitleTerms,
+	onCleanupSubtitlePunctuation,
+	onInsertSubtitleTimingOverlay,
+	onInsertCtaTemplate,
 	unsavedExport,
 	onSaveUnsavedExport,
+	exportedFilePath = null,
+	onShowExportedFile,
 	selectedAnnotationId,
 	annotationRegions = [],
 	onAnnotationContentChange,
@@ -221,49 +336,102 @@ export function SettingsPanel({
 	hasWebcam = false,
 	webcamLayoutPreset = "picture-in-picture",
 	onWebcamLayoutPresetChange,
+	webcamBackgroundMode = "original",
+	webcamCutoutBackend = "mediapipe",
+	webcamAiCutoutVideoPath = null,
+	backgroundRemoverDiagnostics = null,
+	isLoadingBackgroundRemoverDiagnostics = false,
+	backgroundRemoverInstallProgress = null,
+	isInstallingBackgroundRemover = false,
+	isGeneratingWebcamAiCutout = false,
+	onRefreshBackgroundRemoverDiagnostics,
+	onInstallBackgroundRemover,
+	onGenerateWebcamAiCutout,
+	onWebcamCutoutBackendChange,
+	onWebcamBackgroundModeChange,
+	webcamBackgroundImagePath,
+	webcamBackgroundVideoPath,
+	webcamSegmentationModelPath,
+	onSelectWebcamBackgroundImage,
+	onSelectWebcamBackgroundVideo,
+	onSelectWebcamSegmentationModel,
+	onClearWebcamBackgroundImage,
+	onClearWebcamBackgroundVideo,
+	onClearWebcamSegmentationModel,
 	webcamMaskShape = "rectangle",
 	onWebcamMaskShapeChange,
+	webcamContentPosition = { cx: 0.5, cy: 0.5 },
+	onWebcamContentPositionChange,
+	onWebcamContentPositionCommit,
+	webcamScale = 1,
+	onWebcamScaleChange,
+	onWebcamScaleCommit,
+	webcamNoiseReduction = 0,
+	onWebcamNoiseReductionChange,
+	onWebcamNoiseReductionCommit,
+	webcamCutoutThreshold = 0.55,
+	onWebcamCutoutThresholdChange,
+	onWebcamCutoutThresholdCommit,
+	webcamCutoutFeather = 0.18,
+	onWebcamCutoutFeatherChange,
+	onWebcamCutoutFeatherCommit,
+	webcamCutoutBlurStrength = 0,
+	onWebcamCutoutBlurStrengthChange,
+	onWebcamCutoutBlurStrengthCommit,
+	webcamSegmentationQuality = "balanced",
+	onWebcamSegmentationQualityChange,
+	webcamStackPosition = "bottom",
+	onWebcamStackPositionChange,
+	screenFramingMode = "manual",
+	onScreenFramingModeChange,
+	safeZonePreset = "off",
+	onSafeZonePresetChange,
+	hasMicAudio = false,
+	hasSystemAudio = false,
+	micAudio,
+	systemAudio,
+	micWaveformLoading = false,
+	systemWaveformLoading = false,
+	micLoudnessSuggestion = null,
+	systemLoudnessSuggestion = null,
+	selectedAudioTrackId = null,
+	selectedTrimDurationMs = null,
+	micSilenceRegionCount = 0,
+	systemSilenceRegionCount = 0,
+	isAnalyzingDeadAir = false,
+	onApplyLoudnessLeveling,
+	onApplyLoudnessLevelingToAll,
+	onMuteSelection,
+	onFadeInSelection,
+	onFadeOutSelection,
+	onRemoveDeadAir,
+	trimRegionCount = 0,
+	onAutoFadeAroundCuts,
+	availableVst3Plugins = [],
+	selectedAvailableVst3PluginId = null,
+	isScanningVst3Plugins = false,
+	onSelectedAvailableVst3PluginIdChange,
+	onRefreshVst3Plugins,
+	onPickCustomVst3Plugin,
+	onAddSelectedVst3PluginToMicChain,
+	onToggleMicPluginChainEnabled,
+	onToggleMicVst3PluginEnabled,
+	onToggleMicVst3PluginBypass,
+	onOpenMicVst3PluginEditor,
+	onRemoveMicVst3Plugin,
+	isOpeningMicVst3PluginId = null,
+	isRenderingMicVst3Audio = false,
+	micVst3RenderStatusMessage = null,
+	micVst3RenderError = null,
+	onAudioTrackEnabledChange,
+	onAudioTrackBaseGainChange,
+	onAudioTrackBaseGainCommit,
+	onAddAudioAutomationPoint,
+	audioDucking,
+	onAudioDuckingChange,
+	onAudioDuckingCommit,
 }: SettingsPanelProps) {
 	const t = useScopedT("settings");
-	const [wallpaperPaths, setWallpaperPaths] = useState<string[]>([]);
-	const [customImages, setCustomImages] = useState<string[]>([]);
-	const fileInputRef = useRef<HTMLInputElement>(null);
-
-	useEffect(() => {
-		let mounted = true;
-		(async () => {
-			try {
-				const resolved = await Promise.all(WALLPAPER_RELATIVE.map((p) => getAssetPath(p)));
-				if (mounted) setWallpaperPaths(resolved);
-			} catch (_err) {
-				if (mounted) setWallpaperPaths(WALLPAPER_RELATIVE.map((p) => `/${p}`));
-			}
-		})();
-		return () => {
-			mounted = false;
-		};
-	}, []);
-	const colorPalette = [
-		"#FF0000",
-		"#FFD700",
-		"#00FF00",
-		"#FFFFFF",
-		"#0000FF",
-		"#FF6B00",
-		"#9B59B6",
-		"#E91E63",
-		"#00BCD4",
-		"#FF5722",
-		"#8BC34A",
-		"#FFC107",
-		"#34B27B",
-		"#000000",
-		"#607D8B",
-		"#795548",
-	];
-
-	const [selectedColor, setSelectedColor] = useState("#ADADAD");
-	const [gradient, setGradient] = useState<string>(GRADIENTS[0]);
 	const [showCropModal, setShowCropModal] = useState(false);
 	const cropSnapshotRef = useRef<CropRegion | null>(null);
 	const [cropAspectLocked, setCropAspectLocked] = useState(false);
@@ -271,6 +439,62 @@ export function SettingsPanel({
 
 	const videoWidth = videoElement?.videoWidth || 1920;
 	const videoHeight = videoElement?.videoHeight || 1080;
+	const whisperModelName =
+		whisperModelPath?.split(/[\\/]/).filter(Boolean).pop() || t("subtitles.noModelSelected");
+	const webcamBackgroundImageName =
+		webcamBackgroundImagePath?.split(/[\\/]/).filter(Boolean).pop() || null;
+	const webcamBackgroundVideoName =
+		webcamBackgroundVideoPath?.split(/[\\/]/).filter(Boolean).pop() || null;
+	const webcamSegmentationModelName =
+		webcamSegmentationModelPath?.split(/[\\/]/).filter(Boolean).pop() ||
+		DEFAULT_WEBCAM_SEGMENTATION_MODEL_PATH.split("/").pop() ||
+		t("layout.webcamSegmentationModelBundled");
+	const webcamAiCutoutVideoName =
+		webcamAiCutoutVideoPath?.split(/[\\/]/).filter(Boolean).pop() || null;
+	const unsavedExportFileName = unsavedExport?.fileName?.split(/[\\/]/).filter(Boolean).pop() || null;
+	const exportedFileName =
+		exportedFilePath?.split(/[\\/]/).filter(Boolean).pop() || null;
+	const showBackgroundRemoverInstallAction =
+		Boolean(onInstallBackgroundRemover) &&
+		(!backgroundRemoverDiagnostics ||
+			backgroundRemoverDiagnostics.status === "missing-runtime" ||
+			backgroundRemoverDiagnostics.status === "missing-ffmpeg" ||
+			backgroundRemoverDiagnostics.status === "error");
+	const micAudioState = micAudio ?? {
+		enabled: true,
+		baseGain: 1,
+		automationPoints: [],
+		pluginChain: { enabled: true, plugins: [] },
+	};
+	const systemAudioState = systemAudio ?? {
+		enabled: true,
+		baseGain: 1,
+		automationPoints: [],
+		pluginChain: { enabled: true, plugins: [] },
+	};
+	const duckingState = audioDucking ?? {
+		enabled: false,
+		amount: 0.6,
+		threshold: 0.035,
+		attackMs: 90,
+		releaseMs: 260,
+	};
+	const preferredDeadAirSource =
+		micSilenceRegionCount > 0 ? "microphone" : systemSilenceRegionCount > 0 ? "system" : null;
+	const preferredDeadAirCount =
+		preferredDeadAirSource === "microphone" ? micSilenceRegionCount : systemSilenceRegionCount;
+	const selectedAudioTrackLabel =
+		selectedAudioTrackId === "mic"
+			? "Microphone"
+			: selectedAudioTrackId === "system"
+				? "System Audio"
+				: null;
+	const selectedTrimDurationLabel =
+		typeof selectedTrimDurationMs === "number"
+			? `${(selectedTrimDurationMs / 1000).toFixed(selectedTrimDurationMs >= 10000 ? 1 : 2)}s`
+			: null;
+	const formatDbfsLabel = (value: number | null | undefined) =>
+		typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(1)} dBFS` : "n/a";
 
 	const handleCropNumericChange = useCallback(
 		(field: "x" | "y" | "width" | "height", pixelValue: number) => {
@@ -381,53 +605,6 @@ export function SettingsPanel({
 		}
 	};
 
-	const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-		const files = event.target.files;
-		if (!files || files.length === 0) return;
-
-		const file = files[0];
-
-		// Validate file type - only allow JPG/JPEG
-		const validTypes = ["image/jpeg", "image/jpg"];
-		if (!validTypes.includes(file.type)) {
-			toast.error(t("imageUpload.invalidFileType"), {
-				description: t("imageUpload.jpgOnly"),
-			});
-			event.target.value = "";
-			return;
-		}
-
-		const reader = new FileReader();
-
-		reader.onload = (e) => {
-			const dataUrl = e.target?.result as string;
-			if (dataUrl) {
-				setCustomImages((prev) => [...prev, dataUrl]);
-				onWallpaperChange(dataUrl);
-				toast.success(t("imageUpload.uploadSuccess"));
-			}
-		};
-
-		reader.onerror = () => {
-			toast.error(t("imageUpload.failedToUpload"), {
-				description: t("imageUpload.errorReading"),
-			});
-		};
-
-		reader.readAsDataURL(file);
-		// Reset input so the same file can be selected again
-		event.target.value = "";
-	};
-
-	const handleRemoveCustomImage = (imageUrl: string, event: React.MouseEvent) => {
-		event.stopPropagation();
-		setCustomImages((prev) => prev.filter((img) => img !== imageUrl));
-		// If the removed image was selected, clear selection
-		if (selected === imageUrl) {
-			onWallpaperChange(wallpaperPaths[0] || WALLPAPER_RELATIVE[0]);
-		}
-	};
-
 	const handleCropToggle = () => {
 		if (!showCropModal && cropRegion) {
 			cropSnapshotRef.current = { ...cropRegion };
@@ -447,33 +624,62 @@ export function SettingsPanel({
 		? annotationRegions.find((a) => a.id === selectedAnnotationId)
 		: null;
 
-	// If an annotation is selected, show annotation settings instead
-	if (
+	const canShowAnnotationSettings = Boolean(
 		selectedAnnotation &&
-		onAnnotationContentChange &&
-		onAnnotationTypeChange &&
-		onAnnotationStyleChange &&
-		onAnnotationDelete
-	) {
+			onAnnotationContentChange &&
+			onAnnotationTypeChange &&
+			onAnnotationStyleChange &&
+			onAnnotationDelete,
+	);
+	const [panelMode, setPanelMode] = useState<"project" | "annotation">("project");
+
+	useEffect(() => {
+		setPanelMode(canShowAnnotationSettings ? "annotation" : "project");
+	}, [canShowAnnotationSettings, selectedAnnotationId]);
+
+	if (canShowAnnotationSettings && panelMode === "annotation") {
 		return (
 			<AnnotationSettingsPanel
-				annotation={selectedAnnotation}
-				onContentChange={(content) => onAnnotationContentChange(selectedAnnotation.id, content)}
-				onTypeChange={(type) => onAnnotationTypeChange(selectedAnnotation.id, type)}
-				onStyleChange={(style) => onAnnotationStyleChange(selectedAnnotation.id, style)}
+				annotation={selectedAnnotation!}
+				onContentChange={(content) => onAnnotationContentChange!(selectedAnnotation!.id, content)}
+				onTypeChange={(type) => onAnnotationTypeChange!(selectedAnnotation!.id, type)}
+				onStyleChange={(style) => onAnnotationStyleChange!(selectedAnnotation!.id, style)}
 				onFigureDataChange={
 					onAnnotationFigureDataChange
-						? (figureData) => onAnnotationFigureDataChange(selectedAnnotation.id, figureData)
+						? (figureData) => onAnnotationFigureDataChange(selectedAnnotation!.id, figureData)
 						: undefined
 				}
-				onDelete={() => onAnnotationDelete(selectedAnnotation.id)}
+				onDelete={() => onAnnotationDelete!(selectedAnnotation!.id)}
+				onBackToProjectSettings={() => setPanelMode("project")}
 			/>
 		);
 	}
 
 	return (
-		<div className="flex-[2] min-w-0 bg-[#09090b] border border-white/5 rounded-2xl flex flex-col shadow-xl h-full overflow-hidden">
-			<div className="flex-1 overflow-y-auto custom-scrollbar p-4 pb-0">
+		<div className="flex-[2] min-w-0 min-h-0 bg-[#09090b] border border-white/5 rounded-2xl flex flex-col shadow-xl h-full overflow-hidden">
+			<div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 pb-0">
+				{canShowAnnotationSettings && selectedAnnotation && (
+					<div className="mb-4 rounded-xl border border-[#34B27B]/20 bg-[#34B27B]/8 p-3">
+						<div className="flex items-start justify-between gap-3">
+							<div className="min-w-0">
+								<div className="text-xs font-medium text-slate-100">
+									{t("annotation.projectSettings")}
+								</div>
+								<p className="mt-1 text-[10px] leading-4 text-slate-400">
+									{t("annotation.selectedHint")}
+								</p>
+							</div>
+							<Button
+								type="button"
+								variant="outline"
+								onClick={() => setPanelMode("annotation")}
+								className="h-8 shrink-0 border-[#34B27B]/30 bg-[#34B27B]/10 px-3 text-[10px] text-slate-100 hover:bg-[#34B27B]/20 hover:text-white"
+							>
+								{t("annotation.editSelected")}
+							</Button>
+						</div>
+					</div>
+				)}
 				<div className="mb-4">
 					<div className="flex items-center justify-between mb-3">
 						<span className="text-sm font-medium text-slate-200">{t("zoom.level")}</span>
@@ -574,6 +780,26 @@ export function SettingsPanel({
 					</div>
 				)}
 
+				{hasCursorTelemetry && (
+					<div className="mb-4 rounded-xl border border-white/5 bg-white/[0.02] px-3 py-3">
+						<div className="flex items-start justify-between gap-3">
+							<div>
+								<div className="text-sm font-medium text-slate-200">
+									{t("cursorSpotlight.title")}
+								</div>
+								<p className="mt-1 text-[10px] leading-4 text-slate-500">
+									{t("cursorSpotlight.description")}
+								</p>
+							</div>
+							<Switch
+								checked={mouseSpotlightEnabled}
+								onCheckedChange={onMouseSpotlightEnabledChange}
+								className="data-[state=checked]:bg-[#34B27B]"
+							/>
+						</div>
+					</div>
+				)}
+
 				<div className="mb-4">
 					<div className="flex items-center justify-between mb-3">
 						<span className="text-sm font-medium text-slate-200">{t("speed.playbackSpeed")}</span>
@@ -609,6 +835,38 @@ export function SettingsPanel({
 							);
 						})}
 					</div>
+					{selectedSpeedId && (
+						<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+							<div className="flex items-center justify-between gap-3">
+								<div>
+									<div className="text-[11px] font-semibold text-slate-200">Custom Speed</div>
+									<div className="text-[10px] text-slate-500">
+										Apply any speed from {MIN_PLAYBACK_SPEED}x to {MAX_PLAYBACK_SPEED}x.
+									</div>
+									<div className="mt-1 text-[10px] text-[#d97706]">
+										Current:{" "}
+										{selectedSpeedValue ? formatPlaybackSpeedLabel(selectedSpeedValue) : "n/a"}
+									</div>
+								</div>
+								<div className="w-[108px] shrink-0">
+									<input
+										type="number"
+										min={MIN_PLAYBACK_SPEED}
+										max={MAX_PLAYBACK_SPEED}
+										step={0.05}
+										value={selectedSpeedValue ?? ""}
+										onChange={(event) => {
+											const nextValue = Number(event.target.value);
+											if (Number.isFinite(nextValue)) {
+												onSpeedChange?.(nextValue);
+											}
+										}}
+										className="h-9 w-full rounded-md border border-white/10 bg-white/5 px-2 text-sm font-medium text-slate-100 outline-none focus:border-[#d97706]/50 focus:ring-1 focus:ring-[#d97706]/30 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+									/>
+								</div>
+							</div>
+						</div>
+					)}
 					{!selectedSpeedId && (
 						<p className="text-[10px] text-slate-500 mt-2 text-center">{t("speed.selectRegion")}</p>
 					)}
@@ -627,22 +885,88 @@ export function SettingsPanel({
 
 				<Accordion
 					type="multiple"
-					defaultValue={hasWebcam ? ["layout", "effects", "background"] : ["effects", "background"]}
+					defaultValue={["layout", "effects", "background"]}
 					className="space-y-1"
 				>
-					{hasWebcam && (
-						<AccordionItem
-							value="layout"
-							className="border-white/5 rounded-xl bg-white/[0.02] px-3"
-						>
-							<AccordionTrigger className="py-2.5 hover:no-underline">
-								<div className="flex items-center gap-2">
-									<Sparkles className="w-4 h-4 text-[#34B27B]" />
-									<span className="text-xs font-medium">{t("layout.title")}</span>
+					<AccordionItem value="layout" className="border-white/5 rounded-xl bg-white/[0.02] px-3">
+						<AccordionTrigger className="py-2.5 hover:no-underline">
+							<div className="flex items-center gap-2">
+								<Sparkles className="w-4 h-4 text-[#34B27B]" />
+								<span className="text-xs font-medium">{t("layout.title")}</span>
+							</div>
+						</AccordionTrigger>
+						<AccordionContent className="pb-3">
+							<div className="p-2 rounded-lg bg-white/5 border border-white/5">
+								<div className="text-[10px] font-medium text-slate-300 mb-1.5">
+									{t("layout.screenFraming")}
 								</div>
-							</AccordionTrigger>
-							<AccordionContent className="pb-3">
-								<div className="p-2 rounded-lg bg-white/5 border border-white/5">
+								<div className="grid grid-cols-2 gap-1.5">
+									{(
+										[
+											{ value: "manual", labelKey: "layout.screenFramingManual" },
+											{
+												value: "cursor-follow",
+												labelKey: "layout.screenFramingFollowCursor",
+											},
+										] as Array<{ value: ScreenFramingMode; labelKey: string }>
+									).map((mode) => (
+										<Button
+											key={mode.value}
+											type="button"
+											onClick={() => onScreenFramingModeChange?.(mode.value)}
+											disabled={mode.value === "cursor-follow" && !hasCursorTelemetry}
+											className={cn(
+												"h-8 rounded-lg border text-xs shadow-sm transition-all",
+												screenFramingMode === mode.value
+													? "border-[#34B27B] bg-[#34B27B] text-white"
+													: "border-white/10 bg-white/5 text-slate-400 hover:bg-white/10 hover:border-white/20 hover:text-slate-200",
+												mode.value === "cursor-follow" && !hasCursorTelemetry
+													? "opacity-40 cursor-not-allowed"
+													: "",
+											)}
+										>
+											{t(mode.labelKey)}
+										</Button>
+									))}
+								</div>
+								<p className="mt-2 text-[10px] leading-4 text-slate-500">
+									{t("layout.screenFramingFollowCursorHint")}
+								</p>
+							</div>
+							{isPortraitAspectRatio(aspectRatio) && (
+								<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+									<div className="text-[10px] font-medium text-slate-300 mb-1.5">Safe Zones</div>
+									<div className="grid grid-cols-4 gap-1.5">
+										{(
+											[
+												{ value: "off", label: "Off" },
+												{ value: "tiktok", label: "TikTok" },
+												{ value: "reels", label: "Reels" },
+												{ value: "shorts", label: "Shorts" },
+											] as Array<{ value: SafeZonePreset; label: string }>
+										).map((preset) => (
+											<Button
+												key={preset.value}
+												type="button"
+												onClick={() => onSafeZonePresetChange?.(preset.value)}
+												className={cn(
+													"h-8 rounded-lg border text-xs shadow-sm transition-all",
+													safeZonePreset === preset.value
+														? "border-[#34B27B] bg-[#34B27B] text-white"
+														: "border-white/10 bg-white/5 text-slate-400 hover:bg-white/10 hover:border-white/20 hover:text-slate-200",
+												)}
+											>
+												{preset.label}
+											</Button>
+										))}
+									</div>
+									<p className="mt-2 text-[10px] leading-4 text-slate-500">
+										Preview-only guides for vertical platform UI. They are not burned into export.
+									</p>
+								</div>
+							)}
+							{hasWebcam && (
+								<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
 									<div className="text-[10px] font-medium text-slate-300 mb-1.5">
 										{t("layout.preset")}
 									</div>
@@ -670,7 +994,548 @@ export function SettingsPanel({
 										</SelectContent>
 									</Select>
 								</div>
-								{webcamLayoutPreset === "picture-in-picture" && (
+							)}
+							{hasWebcam && (
+								<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+									<div className="text-[10px] font-medium text-slate-300 mb-1.5">
+										{t("layout.webcamBackground")}
+									</div>
+									<div className="grid grid-cols-4 gap-1.5">
+										{(
+											[
+												{ value: "original", labelKey: "layout.webcamBackgroundOriginal" },
+												{ value: "cutout", labelKey: "layout.webcamBackgroundCutout" },
+												{ value: "cutout-blur", labelKey: "layout.webcamBackgroundBlur" },
+												{
+													value: "cutout-image",
+													labelKey: "layout.webcamBackgroundImage",
+												},
+												{
+													value: "cutout-video",
+													labelKey: "layout.webcamBackgroundVideo",
+												},
+											] as Array<{ value: WebcamBackgroundMode; labelKey: string }>
+										).map((mode) => (
+											<Button
+												key={mode.value}
+												type="button"
+												onClick={() => onWebcamBackgroundModeChange?.(mode.value)}
+												className={cn(
+													"h-8 rounded-lg border text-xs shadow-sm transition-all",
+													webcamBackgroundMode === mode.value
+														? "border-[#34B27B] bg-[#34B27B] text-white"
+														: "border-white/10 bg-white/5 text-slate-400 hover:bg-white/10 hover:border-white/20 hover:text-slate-200",
+												)}
+											>
+												{t(mode.labelKey)}
+											</Button>
+										))}
+									</div>
+									<p className="mt-2 text-[10px] leading-4 text-slate-500">
+										{t("layout.webcamBackgroundCutoutHint")}
+									</p>
+									<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+										<div className="flex items-center justify-between gap-2">
+											<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+												{t("layout.webcamCutoutBackend")}
+											</div>
+											<Button
+												type="button"
+												variant="outline"
+												onClick={onRefreshBackgroundRemoverDiagnostics}
+												disabled={isLoadingBackgroundRemoverDiagnostics}
+												className="h-7 border-white/10 bg-white/5 px-2 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white disabled:opacity-50"
+											>
+												{isLoadingBackgroundRemoverDiagnostics ? (
+													<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+												) : (
+													t("layout.aiBackgroundRefresh")
+												)}
+											</Button>
+										</div>
+										<div className="mt-2 grid grid-cols-2 gap-2">
+											<Button
+												type="button"
+												variant="outline"
+												onClick={() => onWebcamCutoutBackendChange?.("mediapipe")}
+												className={cn(
+													"h-8 border text-[10px]",
+													webcamCutoutBackend === "mediapipe"
+														? "border-[#34B27B] bg-[#34B27B] text-white"
+														: "border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white",
+												)}
+											>
+												{t("layout.webcamCutoutBackendFast")}
+											</Button>
+											<Button
+												type="button"
+												variant="outline"
+												onClick={() => onWebcamCutoutBackendChange?.("backgroundremover")}
+												className={cn(
+													"h-8 border text-[10px]",
+													webcamCutoutBackend === "backgroundremover"
+														? "border-[#34B27B] bg-[#34B27B] text-white"
+														: "border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white",
+												)}
+											>
+												{t("layout.webcamCutoutBackendAi")}
+											</Button>
+										</div>
+										{backgroundRemoverDiagnostics && (
+											<div className="mt-3 rounded-md border border-white/5 bg-white/[0.03] px-2.5 py-2">
+												<div className="flex items-center justify-between gap-2">
+													<div className="text-[10px] font-medium text-slate-200">
+														{t("layout.aiBackgroundDiagnostics")}
+													</div>
+													<span
+														className={cn(
+															"rounded-full px-2 py-0.5 text-[10px] font-medium",
+															backgroundRemoverDiagnostics.status === "ready"
+																? "bg-[#34B27B]/15 text-[#6BE09A]"
+																: backgroundRemoverDiagnostics.status === "cpu-only"
+																	? "bg-amber-500/15 text-amber-300"
+																	: "bg-red-500/15 text-red-300",
+														)}
+													>
+														{t(`layout.aiBackgroundStatus.${backgroundRemoverDiagnostics.status}`)}
+													</span>
+												</div>
+												<p className="mt-2 text-[10px] leading-4 text-slate-400">
+													{backgroundRemoverDiagnostics.message}
+												</p>
+												<div className="mt-2 space-y-1 text-[10px] text-slate-500">
+													<div>
+														{t("layout.aiBackgroundGpu")}:{" "}
+														{backgroundRemoverDiagnostics.gpuName ?? t("layout.aiBackgroundNone")}
+													</div>
+													<div>
+														{t("layout.aiBackgroundFfmpeg")}:{" "}
+														{backgroundRemoverDiagnostics.ffmpegPath ??
+															t("layout.aiBackgroundNone")}
+													</div>
+													<div>
+														{t("layout.aiBackgroundRecommended")}: gb=
+														{backgroundRemoverDiagnostics.recommendedGpuBatchSize}, workers=
+														{backgroundRemoverDiagnostics.recommendedWorkers}
+													</div>
+												</div>
+											</div>
+										)}
+										{showBackgroundRemoverInstallAction && (
+											<div className="mt-3 rounded-md border border-white/5 bg-white/[0.03] px-2.5 py-2">
+												<div className="flex items-center justify-between gap-3">
+													<div className="min-w-0">
+														<div className="text-[10px] font-medium text-slate-200">
+															{t("layout.aiBackgroundInstallTitle")}
+														</div>
+														<p className="mt-1 text-[10px] leading-4 text-slate-500">
+															{t("layout.aiBackgroundInstallHint")}
+														</p>
+													</div>
+													<Button
+														type="button"
+														variant="outline"
+														onClick={onInstallBackgroundRemover}
+														disabled={isInstallingBackgroundRemover}
+														className="h-8 shrink-0 gap-2 border-white/10 bg-white/5 px-3 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white disabled:opacity-50"
+													>
+														{isInstallingBackgroundRemover ? (
+															<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+														) : (
+															<Download className="h-3.5 w-3.5" />
+														)}
+														{isInstallingBackgroundRemover
+															? t("layout.aiBackgroundInstalling")
+															: t("layout.aiBackgroundInstall")}
+													</Button>
+												</div>
+												{backgroundRemoverInstallProgress && (
+													<div className="mt-3">
+														<div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+															<span>{backgroundRemoverInstallProgress.message}</span>
+															<span className="font-mono text-slate-500">
+																{backgroundRemoverInstallProgress.percent}%
+															</span>
+														</div>
+														<div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+															<div
+																className="h-full rounded-full bg-[#34B27B] transition-[width] duration-300"
+																style={{
+																	width: `${backgroundRemoverInstallProgress.percent}%`,
+																}}
+															/>
+														</div>
+													</div>
+												)}
+											</div>
+										)}
+										<div className="mt-3 rounded-md border border-white/5 bg-white/[0.03] px-2.5 py-2">
+											<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+												{t("layout.aiBackgroundCutoutFile")}
+											</div>
+											<div
+												className="mt-1 truncate text-xs font-medium text-slate-200"
+												title={webcamAiCutoutVideoPath ?? ""}
+											>
+												{webcamAiCutoutVideoName ?? t("layout.aiBackgroundCutoutMissing")}
+											</div>
+											{webcamAiCutoutVideoPath && (
+												<div
+													className="mt-1 truncate font-mono text-[10px] text-slate-500"
+													title={webcamAiCutoutVideoPath}
+												>
+													{webcamAiCutoutVideoPath}
+												</div>
+											)}
+											<Button
+												type="button"
+												variant="outline"
+												onClick={onGenerateWebcamAiCutout}
+												disabled={
+													!hasWebcam || isGeneratingWebcamAiCutout || isInstallingBackgroundRemover
+												}
+												className="mt-3 h-8 w-full gap-2 border-white/10 bg-white/5 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white disabled:opacity-50"
+											>
+												{isGeneratingWebcamAiCutout ? (
+													<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+												) : (
+													<Sparkles className="h-3.5 w-3.5" />
+												)}
+												{isGeneratingWebcamAiCutout
+													? t("layout.aiBackgroundGenerating")
+													: t("layout.aiBackgroundGenerate")}
+											</Button>
+										</div>
+									</div>
+									{webcamBackgroundMode === "cutout-image" && (
+										<div className="mt-2 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+											<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+												{t("layout.webcamBackgroundImageFile")}
+											</div>
+											<div
+												className="mt-1 truncate text-xs font-medium text-slate-200"
+												title={webcamBackgroundImagePath ?? ""}
+											>
+												{webcamBackgroundImageName ?? t("layout.webcamBackgroundImageMissing")}
+											</div>
+											{webcamBackgroundImagePath && (
+												<div
+													className="mt-1 truncate font-mono text-[10px] text-slate-500"
+													title={webcamBackgroundImagePath}
+												>
+													{webcamBackgroundImagePath}
+												</div>
+											)}
+											<div className="mt-3 grid grid-cols-2 gap-2">
+												<Button
+													type="button"
+													variant="outline"
+													onClick={onSelectWebcamBackgroundImage}
+													className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+												>
+													<FolderOpen className="w-3.5 h-3.5" />
+													{t("layout.webcamBackgroundChooseImage")}
+												</Button>
+												<Button
+													type="button"
+													variant="outline"
+													onClick={onClearWebcamBackgroundImage}
+													disabled={!webcamBackgroundImagePath}
+													className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px] disabled:opacity-40"
+												>
+													<Trash2 className="w-3.5 h-3.5" />
+													{t("layout.webcamBackgroundClearImage")}
+												</Button>
+											</div>
+										</div>
+									)}
+									{webcamBackgroundMode === "cutout-video" && (
+										<div className="mt-2 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+											<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+												{t("layout.webcamBackgroundVideoFile")}
+											</div>
+											<div
+												className="mt-1 truncate text-xs font-medium text-slate-200"
+												title={webcamBackgroundVideoPath ?? ""}
+											>
+												{webcamBackgroundVideoName ?? t("layout.webcamBackgroundVideoMissing")}
+											</div>
+											{webcamBackgroundVideoPath && (
+												<div
+													className="mt-1 truncate font-mono text-[10px] text-slate-500"
+													title={webcamBackgroundVideoPath}
+												>
+													{webcamBackgroundVideoPath}
+												</div>
+											)}
+											<div className="mt-3 grid grid-cols-2 gap-2">
+												<Button
+													type="button"
+													variant="outline"
+													onClick={onSelectWebcamBackgroundVideo}
+													className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+												>
+													<Film className="w-3.5 h-3.5" />
+													{t("layout.webcamBackgroundChooseVideo")}
+												</Button>
+												<Button
+													type="button"
+													variant="outline"
+													onClick={onClearWebcamBackgroundVideo}
+													disabled={!webcamBackgroundVideoPath}
+													className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px] disabled:opacity-40"
+												>
+													<Trash2 className="w-3.5 h-3.5" />
+													{t("layout.webcamBackgroundClearVideo")}
+												</Button>
+											</div>
+										</div>
+									)}
+								</div>
+							)}
+							{hasWebcam && (
+								<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+									<div className="flex items-center justify-between mb-1">
+										<div className="text-[10px] font-medium text-slate-300">
+											{t("layout.webcamDenoise")}
+										</div>
+										<span className="text-[10px] text-slate-500 font-mono">
+											{Math.round(webcamNoiseReduction)}%
+										</span>
+									</div>
+									<Slider
+										value={[webcamNoiseReduction]}
+										onValueChange={(values) => onWebcamNoiseReductionChange?.(values[0])}
+										onValueCommit={() => onWebcamNoiseReductionCommit?.()}
+										min={0}
+										max={100}
+										step={1}
+										className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+									/>
+									<p className="mt-2 text-[10px] leading-4 text-slate-500">
+										{t("layout.webcamDenoiseHint")}
+									</p>
+								</div>
+							)}
+							{hasWebcam && webcamBackgroundMode !== "original" && (
+								<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+									<div className="text-[10px] font-medium text-slate-300 mb-2">
+										{t("layout.webcamCutoutTuning")}
+									</div>
+									{webcamCutoutBackend === "mediapipe" && (
+										<div className="mb-3 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+											<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+												{t("layout.webcamSegmentationModel")}
+											</div>
+											<div
+												className="mt-1 truncate text-xs font-medium text-slate-200"
+												title={webcamSegmentationModelPath ?? ""}
+											>
+												{webcamSegmentationModelName}
+											</div>
+											{webcamSegmentationModelPath ? (
+												<div
+													className="mt-1 truncate font-mono text-[10px] text-slate-500"
+													title={webcamSegmentationModelPath}
+												>
+													{webcamSegmentationModelPath}
+												</div>
+											) : (
+												<p className="mt-1 text-[10px] leading-4 text-slate-500">
+													{t("layout.webcamSegmentationModelBundled")}
+												</p>
+											)}
+											<div className="mt-3 grid grid-cols-2 gap-2">
+												<Button
+													type="button"
+													variant="outline"
+													onClick={onSelectWebcamSegmentationModel}
+													className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+												>
+													<FolderOpen className="w-3.5 h-3.5" />
+													{t("layout.webcamSegmentationModelChoose")}
+												</Button>
+												<Button
+													type="button"
+													variant="outline"
+													onClick={onClearWebcamSegmentationModel}
+													disabled={!webcamSegmentationModelPath}
+													className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px] disabled:opacity-40"
+												>
+													<Trash2 className="w-3.5 h-3.5" />
+													{t("layout.webcamSegmentationModelReset")}
+												</Button>
+											</div>
+										</div>
+									)}
+									<div className="grid grid-cols-3 gap-1.5">
+										{(
+											[
+												{ value: "fast", label: t("layout.segmentationFast") },
+												{ value: "balanced", label: t("layout.segmentationBalanced") },
+												{ value: "high", label: t("layout.segmentationHigh") },
+											] as Array<{
+												value: import("./types").WebcamSegmentationQuality;
+												label: string;
+											}>
+										).map((quality) => (
+											<Button
+												key={quality.value}
+												type="button"
+												onClick={() => onWebcamSegmentationQualityChange?.(quality.value)}
+												className={cn(
+													"h-8 rounded-lg border text-xs shadow-sm transition-all",
+													webcamSegmentationQuality === quality.value
+														? "border-[#34B27B] bg-[#34B27B] text-white"
+														: "border-white/10 bg-white/5 text-slate-400 hover:bg-white/10 hover:border-white/20 hover:text-slate-200",
+												)}
+											>
+												{quality.label}
+											</Button>
+										))}
+									</div>
+									<div className="mt-3 space-y-3">
+										<div>
+											<div className="flex items-center justify-between mb-1">
+												<div className="text-[10px] font-medium text-slate-300">
+													{t("layout.webcamMaskThreshold")}
+												</div>
+												<span className="text-[10px] text-slate-500 font-mono">
+													{Math.round(webcamCutoutThreshold * 100)}%
+												</span>
+											</div>
+											<Slider
+												value={[webcamCutoutThreshold]}
+												onValueChange={(values) => onWebcamCutoutThresholdChange?.(values[0])}
+												onValueCommit={() => onWebcamCutoutThresholdCommit?.()}
+												min={0.05}
+												max={0.95}
+												step={0.01}
+												className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+											/>
+										</div>
+										<div>
+											<div className="flex items-center justify-between mb-1">
+												<div className="text-[10px] font-medium text-slate-300">
+													{t("layout.webcamEdgeFeather")}
+												</div>
+												<span className="text-[10px] text-slate-500 font-mono">
+													{Math.round(webcamCutoutFeather * 100)}%
+												</span>
+											</div>
+											<Slider
+												value={[webcamCutoutFeather]}
+												onValueChange={(values) => onWebcamCutoutFeatherChange?.(values[0])}
+												onValueCommit={() => onWebcamCutoutFeatherCommit?.()}
+												min={0}
+												max={0.6}
+												step={0.01}
+												className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+											/>
+										</div>
+										<div>
+											<div className="flex items-center justify-between mb-1">
+												<div className="text-[10px] font-medium text-slate-300">
+													{t("layout.webcamMaskBlur")}
+												</div>
+												<span className="text-[10px] text-slate-500 font-mono">
+													{webcamCutoutBlurStrength.toFixed(1)}px
+												</span>
+											</div>
+											<Slider
+												value={[webcamCutoutBlurStrength]}
+												onValueChange={(values) => onWebcamCutoutBlurStrengthChange?.(values[0])}
+												onValueCommit={() => onWebcamCutoutBlurStrengthCommit?.()}
+												min={0}
+												max={16}
+												step={0.5}
+												className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+											/>
+										</div>
+									</div>
+									<p className="mt-2 text-[10px] leading-4 text-slate-500">
+										{t("layout.webcamCutoutTuningHint")}
+									</p>
+								</div>
+							)}
+							{hasWebcam && webcamLayoutPreset === "picture-in-picture" && (
+								<>
+									{webcamBackgroundMode !== "original" && (
+										<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+											<div className="text-[10px] font-medium text-slate-300 mb-2">
+												{t("layout.webcamSubjectFraming")}
+											</div>
+											<div className="space-y-3">
+												<div>
+													<div className="flex items-center justify-between mb-1">
+														<div className="text-[10px] font-medium text-slate-300">
+															{t("layout.webcamSubjectHorizontal")}
+														</div>
+														<span className="text-[10px] text-slate-500 font-mono">
+															{Math.round(webcamContentPosition.cx * 100)}%
+														</span>
+													</div>
+													<Slider
+														value={[webcamContentPosition.cx]}
+														onValueChange={(values) =>
+															onWebcamContentPositionChange?.({
+																cx: values[0],
+																cy: webcamContentPosition.cy,
+															})
+														}
+														onValueCommit={() => onWebcamContentPositionCommit?.()}
+														min={0}
+														max={1}
+														step={0.01}
+														className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+													/>
+												</div>
+												<div>
+													<div className="flex items-center justify-between mb-1">
+														<div className="text-[10px] font-medium text-slate-300">
+															{t("layout.webcamSubjectVertical")}
+														</div>
+														<span className="text-[10px] text-slate-500 font-mono">
+															{Math.round(webcamContentPosition.cy * 100)}%
+														</span>
+													</div>
+													<Slider
+														value={[webcamContentPosition.cy]}
+														onValueChange={(values) =>
+															onWebcamContentPositionChange?.({
+																cx: webcamContentPosition.cx,
+																cy: values[0],
+															})
+														}
+														onValueCommit={() => onWebcamContentPositionCommit?.()}
+														min={0}
+														max={1}
+														step={0.01}
+														className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+													/>
+												</div>
+											</div>
+										</div>
+									)}
+									<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+										<div className="flex items-center justify-between mb-1">
+											<div className="text-[10px] font-medium text-slate-300">
+												{t("layout.webcamZoom")}
+											</div>
+											<span className="text-[10px] text-slate-500 font-mono">
+												{webcamScale.toFixed(2)}x
+											</span>
+										</div>
+										<Slider
+											value={[webcamScale]}
+											onValueChange={(values) => onWebcamScaleChange?.(values[0])}
+											onValueCommit={() => onWebcamScaleCommit?.()}
+											min={1}
+											max={6}
+											step={0.05}
+											className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+										/>
+									</div>
 									<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
 										<div className="text-[10px] font-medium text-slate-300 mb-1.5">
 											{t("layout.webcamShape")}
@@ -750,10 +1615,39 @@ export function SettingsPanel({
 											))}
 										</div>
 									</div>
-								)}
-							</AccordionContent>
-						</AccordionItem>
-					)}
+								</>
+							)}
+							{hasWebcam && webcamLayoutPreset === "vertical-stack" && (
+								<div className="mt-2 p-2 rounded-lg bg-white/5 border border-white/5">
+									<div className="text-[10px] font-medium text-slate-300 mb-1.5">
+										{t("layout.webcamPosition")}
+									</div>
+									<div className="grid grid-cols-2 gap-1.5">
+										{(
+											[
+												{ value: "top", labelKey: "layout.cameraTop" },
+												{ value: "bottom", labelKey: "layout.cameraBottom" },
+											] as Array<{ value: WebcamStackPosition; labelKey: string }>
+										).map((position) => (
+											<Button
+												key={position.value}
+												type="button"
+												onClick={() => onWebcamStackPositionChange?.(position.value)}
+												className={cn(
+													"h-8 rounded-lg border text-xs shadow-sm transition-all",
+													webcamStackPosition === position.value
+														? "border-[#34B27B] bg-[#34B27B] text-white"
+														: "border-white/10 bg-white/5 text-slate-400 hover:bg-white/10 hover:border-white/20 hover:text-slate-200",
+												)}
+											>
+												{t(position.labelKey)}
+											</Button>
+										))}
+									</div>
+								</div>
+							)}
+						</AccordionContent>
+					</AccordionItem>
 
 					<AccordionItem value="effects" className="border-white/5 rounded-xl bg-white/[0.02] px-3">
 						<AccordionTrigger className="py-2.5 hover:no-underline">
@@ -866,171 +1760,807 @@ export function SettingsPanel({
 							</Button>
 						</AccordionContent>
 					</AccordionItem>
+				</Accordion>
+
+				<Accordion type="multiple" defaultValue={["audio", "subtitles"]} className="mt-4 space-y-1">
+					{(hasMicAudio || hasSystemAudio) && (
+						<AccordionItem
+							value="audio"
+							className="border-white/5 rounded-xl bg-white/[0.02] px-3"
+						>
+							<AccordionTrigger className="py-2.5 hover:no-underline">
+								<div className="flex items-center gap-2">
+									<Film className="w-4 h-4 text-[#34B27B]" />
+									<span className="text-xs font-medium text-slate-200">Audio</span>
+								</div>
+							</AccordionTrigger>
+							<AccordionContent className="pb-3">
+								<p className="text-[10px] leading-4 text-slate-500">
+							Separate mic and system tracks stay editable here. Add automation points at the
+							current playhead, then fine-tune them in the timeline lanes.
+								</p>
+								<div className="mt-3 space-y-3">
+							{[
+								{
+									id: "mic" as const,
+									title: "Microphone",
+									available: hasMicAudio,
+									state: micAudioState,
+								},
+								{
+									id: "system" as const,
+									title: "System Audio",
+									available: hasSystemAudio,
+									state: systemAudioState,
+								},
+							]
+								.filter((track) => track.available)
+								.map((track) => (
+									<div
+										key={track.id}
+										className="rounded-lg border border-white/5 bg-black/20 px-3 py-3"
+									>
+										<div className="flex items-center justify-between gap-3">
+											<div>
+												<div className="text-[11px] font-semibold text-slate-200">
+													{track.title}
+												</div>
+												<div className="text-[10px] text-slate-500">
+													{track.state.automationPoints.length} automation points
+												</div>
+											</div>
+											<Switch
+												checked={track.state.enabled}
+												onCheckedChange={(checked) =>
+													onAudioTrackEnabledChange?.(track.id, checked)
+												}
+											/>
+										</div>
+										<div className="mt-3">
+											<div className="flex items-center justify-between mb-1">
+												<div className="text-[10px] font-medium text-slate-300">Base Gain</div>
+												<span className="text-[10px] text-slate-500 font-mono">
+													{track.state.baseGain.toFixed(2)}x
+												</span>
+											</div>
+											<Slider
+												value={[track.state.baseGain]}
+												onValueChange={(values) =>
+													onAudioTrackBaseGainChange?.(track.id, values[0])
+												}
+												onValueCommit={() => onAudioTrackBaseGainCommit?.()}
+												min={0}
+												max={2}
+												step={0.01}
+												className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+											/>
+										</div>
+										<Button
+											type="button"
+											variant="outline"
+											onClick={() => onAddAudioAutomationPoint?.(track.id)}
+											className="mt-3 h-8 w-full border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+										>
+											Add automation point at playhead
+										</Button>
+									</div>
+								))}
+						</div>
+
+						<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+							<div className="flex items-center justify-between gap-3">
+								<div>
+									<div className="text-[11px] font-semibold text-slate-200">
+										Loudness Leveling
+									</div>
+									<div className="text-[10px] text-slate-500">
+										Estimates integrated level from the separated waveform and updates base
+										gain for preview and export together.
+									</div>
+								</div>
+								<Button
+									type="button"
+									variant="outline"
+									onClick={onApplyLoudnessLevelingToAll}
+									disabled={
+										!onApplyLoudnessLevelingToAll ||
+										(!micLoudnessSuggestion && !systemLoudnessSuggestion)
+									}
+									className="h-8 border-white/10 bg-white/5 px-3 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white"
+								>
+									Level both
+								</Button>
+							</div>
+							<div className="mt-3 space-y-2">
+								{[
+									{
+										id: "mic" as const,
+										title: "Microphone",
+										loading: micWaveformLoading,
+										suggestion: micLoudnessSuggestion,
+										available: hasMicAudio,
+									},
+									{
+										id: "system" as const,
+										title: "System Audio",
+										loading: systemWaveformLoading,
+										suggestion: systemLoudnessSuggestion,
+										available: hasSystemAudio,
+									},
+								]
+									.filter((track) => track.available)
+									.map((track) => (
+										<div
+											key={`${track.id}-loudness`}
+											className="rounded-lg border border-white/5 bg-white/[0.03] px-3 py-3"
+										>
+											<div className="flex items-start justify-between gap-3">
+												<div className="min-w-0">
+													<div className="text-[11px] font-semibold text-slate-200">
+														{track.title}
+													</div>
+													<div className="mt-0.5 text-[10px] text-slate-500">
+														{track.loading
+															? "Analyzing waveform…"
+															: track.suggestion
+																? `${formatDbfsLabel(track.suggestion.measuredDbfs)} -> ${formatDbfsLabel(track.suggestion.targetDbfs)}`
+																: "Waveform estimate not ready yet"}
+													</div>
+													{track.suggestion && (
+														<div className="mt-1 text-[10px] text-slate-500">
+															Mode: {track.suggestion.analysisLabel}. Suggested gain{" "}
+															{track.suggestion.suggestedBaseGain.toFixed(2)}x
+															{track.suggestion.clampedByPeak
+																? " (peak-limited)"
+																: track.suggestion.clampedByRange
+																	? " (range-limited)"
+																	: ""}
+														</div>
+													)}
+												</div>
+												<Button
+													type="button"
+													variant="outline"
+													onClick={() => onApplyLoudnessLeveling?.(track.id)}
+													disabled={
+														!onApplyLoudnessLeveling || track.loading || !track.suggestion
+													}
+													className="h-8 border-white/10 bg-white/5 px-3 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white"
+												>
+													Level
+												</Button>
+											</div>
+										</div>
+									))}
+							</div>
+						</div>
+
+						<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+							<div className="flex items-center justify-between gap-3">
+								<div>
+									<div className="text-[11px] font-semibold text-slate-200">
+										Selection Actions
+									</div>
+									<div className="text-[10px] text-slate-500">
+										Uses the selected trim range as the current selection window for the active
+										audio lane.
+									</div>
+								</div>
+								<div className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-slate-300">
+									{selectedTrimDurationLabel ?? "No selection"}
+								</div>
+							</div>
+							<div className="mt-3 text-[10px] text-slate-500">
+								{trimEnabled && selectedAudioTrackLabel
+									? `Target: ${selectedAudioTrackLabel}. Actions below only affect that lane.`
+									: trimEnabled
+										? "Pick the mic or system lane first, then apply the selection action."
+										: "Select a trim region in the timeline first to use mute/fade actions."}
+							</div>
+							<div className="mt-3 grid grid-cols-3 gap-2">
+								<Button
+									type="button"
+									variant="outline"
+									onClick={onMuteSelection}
+									disabled={!onMuteSelection || !trimEnabled || !selectedAudioTrackLabel}
+									className="h-8 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+								>
+									Mute
+								</Button>
+								<Button
+									type="button"
+									variant="outline"
+									onClick={onFadeInSelection}
+									disabled={!onFadeInSelection || !trimEnabled || !selectedAudioTrackLabel}
+									className="h-8 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+								>
+									Fade In
+								</Button>
+								<Button
+									type="button"
+									variant="outline"
+									onClick={onFadeOutSelection}
+									disabled={!onFadeOutSelection || !trimEnabled || !selectedAudioTrackLabel}
+									className="h-8 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+								>
+									Fade Out
+								</Button>
+							</div>
+						</div>
+
+						<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+							<div className="flex items-center justify-between gap-3">
+								<div>
+									<div className="text-[11px] font-semibold text-slate-200">
+										Speech-driven Auto Ducking
+									</div>
+									<div className="text-[10px] text-slate-500">
+										Ducks system audio under the mic track.
+									</div>
+								</div>
+								<Switch
+									checked={duckingState.enabled}
+									onCheckedChange={(checked) => onAudioDuckingChange?.({ enabled: checked }, false)}
+								/>
+							</div>
+							<div className="mt-3 space-y-3">
+								<div>
+									<div className="flex items-center justify-between mb-1">
+										<div className="text-[10px] font-medium text-slate-300">Duck Amount</div>
+										<span className="text-[10px] text-slate-500 font-mono">
+											{Math.round(duckingState.amount * 100)}%
+										</span>
+									</div>
+									<Slider
+										value={[duckingState.amount * 100]}
+										onValueChange={(values) =>
+											onAudioDuckingChange?.({ amount: values[0] / 100 }, true)
+										}
+										onValueCommit={() => onAudioDuckingCommit?.()}
+										min={0}
+										max={100}
+										step={1}
+										className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+									/>
+								</div>
+								<div>
+									<div className="flex items-center justify-between mb-1">
+										<div className="text-[10px] font-medium text-slate-300">Threshold</div>
+										<span className="text-[10px] text-slate-500 font-mono">
+											{duckingState.threshold.toFixed(3)}
+										</span>
+									</div>
+									<Slider
+										value={[duckingState.threshold * 1000]}
+										onValueChange={(values) =>
+											onAudioDuckingChange?.({ threshold: values[0] / 1000 }, true)
+										}
+										onValueCommit={() => onAudioDuckingCommit?.()}
+										min={5}
+										max={200}
+										step={1}
+										className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+									/>
+								</div>
+								<div className="grid grid-cols-2 gap-3">
+									<div>
+										<div className="flex items-center justify-between mb-1">
+											<div className="text-[10px] font-medium text-slate-300">Attack</div>
+											<span className="text-[10px] text-slate-500 font-mono">
+												{Math.round(duckingState.attackMs)}ms
+											</span>
+										</div>
+										<Slider
+											value={[duckingState.attackMs]}
+											onValueChange={(values) =>
+												onAudioDuckingChange?.({ attackMs: values[0] }, true)
+											}
+											onValueCommit={() => onAudioDuckingCommit?.()}
+											min={0}
+											max={1000}
+											step={10}
+											className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+										/>
+									</div>
+									<div>
+										<div className="flex items-center justify-between mb-1">
+											<div className="text-[10px] font-medium text-slate-300">Release</div>
+											<span className="text-[10px] text-slate-500 font-mono">
+												{Math.round(duckingState.releaseMs)}ms
+											</span>
+										</div>
+										<Slider
+											value={[duckingState.releaseMs]}
+											onValueChange={(values) =>
+												onAudioDuckingChange?.({ releaseMs: values[0] }, true)
+											}
+											onValueCommit={() => onAudioDuckingCommit?.()}
+											min={0}
+											max={3000}
+											step={10}
+											className="w-full [&_[role=slider]]:bg-[#34B27B] [&_[role=slider]]:border-[#34B27B] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
+										/>
+									</div>
+								</div>
+							</div>
+						</div>
+
+						<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+							<div className="flex items-center justify-between gap-3">
+								<div>
+									<div className="text-[11px] font-semibold text-slate-200">
+										Dead Air Cleanup
+									</div>
+									<div className="text-[10px] text-slate-500">
+										Detects long pauses from the audio waveform and converts them into trim
+										regions.
+									</div>
+								</div>
+								<div className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-slate-300">
+									{isAnalyzingDeadAir
+										? "Analyzing…"
+										: preferredDeadAirSource
+											? `${preferredDeadAirCount} candidate${preferredDeadAirCount === 1 ? "" : "s"}`
+											: "No gaps"}
+								</div>
+							</div>
+							<div className="mt-3 text-[10px] text-slate-500">
+								{preferredDeadAirSource
+									? `Source: ${preferredDeadAirSource}. Existing trims are preserved and duplicate gaps are skipped.`
+									: "Waveform analysis needs a separated mic or system track before dead air can be removed."}
+							</div>
+							<Button
+								type="button"
+								onClick={onRemoveDeadAir}
+								disabled={!onRemoveDeadAir || isAnalyzingDeadAir || preferredDeadAirCount === 0}
+								className="mt-3 h-8 w-full bg-[#34B27B] text-white hover:bg-[#34B27B]/90 text-[10px]"
+							>
+								{isAnalyzingDeadAir ? (
+									<LoaderCircle className="mr-2 h-3.5 w-3.5 animate-spin" />
+								) : (
+									<Scissors className="mr-2 h-3.5 w-3.5" />
+								)}
+								Remove dead air
+							</Button>
+						</div>
+
+						<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+							<div className="flex items-center justify-between gap-3">
+								<div>
+									<div className="text-[11px] font-semibold text-slate-200">
+										Auto Fade Around Cuts
+									</div>
+									<div className="text-[10px] text-slate-500">
+										Adds short fade-out and fade-in automation around each trim boundary so
+										audio cuts land cleaner.
+									</div>
+								</div>
+								<div className="rounded-full border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-slate-300">
+									{trimRegionCount} cut{trimRegionCount === 1 ? "" : "s"}
+								</div>
+							</div>
+							<div className="mt-3 text-[10px] text-slate-500">
+								Applies to the separated mic and system tracks and skips points that already
+								exist near the cut boundaries.
+							</div>
+							<Button
+								type="button"
+								onClick={onAutoFadeAroundCuts}
+								disabled={!onAutoFadeAroundCuts || trimRegionCount === 0}
+								className="mt-3 h-8 w-full border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+								variant="outline"
+							>
+								<Scissors className="mr-2 h-3.5 w-3.5" />
+								Auto fade around cuts
+							</Button>
+						</div>
+
+								{hasMicAudio && (
+									<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-3">
+								<div className="flex items-center justify-between gap-3">
+									<div>
+										<div className="text-[11px] font-semibold text-slate-200">
+											Microphone FX Rack (VST3)
+										</div>
+										<div className="text-[10px] text-slate-500">
+											Scan your installed VST3 plugins, attach them to the mic lane, and
+											store the chain in the project.
+										</div>
+									</div>
+									<Switch
+										checked={micAudioState.pluginChain.enabled}
+										onCheckedChange={(checked) => onToggleMicPluginChainEnabled?.(checked)}
+									/>
+								</div>
+								<div className="mt-3 grid grid-cols-2 gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										onClick={onRefreshVst3Plugins}
+										disabled={isScanningVst3Plugins}
+										className="h-8 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+									>
+										{isScanningVst3Plugins ? (
+											<LoaderCircle className="mr-2 h-3.5 w-3.5 animate-spin" />
+										) : (
+											<Sparkles className="mr-2 h-3.5 w-3.5" />
+										)}
+										Rescan VST3
+									</Button>
+									<Button
+										type="button"
+										variant="outline"
+										onClick={onPickCustomVst3Plugin}
+										className="h-8 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white text-[10px]"
+									>
+										<FolderOpen className="mr-2 h-3.5 w-3.5" />
+										Pick .vst3
+									</Button>
+								</div>
+								<div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+									<Select
+										value={selectedAvailableVst3PluginId ?? undefined}
+										onValueChange={(value) =>
+											onSelectedAvailableVst3PluginIdChange?.(value || null)
+										}
+									>
+										<SelectTrigger className="h-8 border-white/10 bg-white/5 text-slate-200 text-[10px]">
+											<SelectValue
+												placeholder={
+													availableVst3Plugins.length > 0
+														? "Choose scanned VST3"
+														: "No VST3 plugins found yet"
+												}
+											/>
+										</SelectTrigger>
+										<SelectContent>
+											{availableVst3Plugins.map((plugin) => (
+												<SelectItem key={plugin.id} value={plugin.id}>
+													{plugin.name}
+													{plugin.vendor ? ` • ${plugin.vendor}` : ""}
+													{plugin.version ? ` • v${plugin.version}` : ""}
+												</SelectItem>
+											))}
+										</SelectContent>
+									</Select>
+									<Button
+										type="button"
+										onClick={onAddSelectedVst3PluginToMicChain}
+										disabled={availableVst3Plugins.length === 0}
+										className="h-8 bg-[#34B27B] text-white hover:bg-[#34B27B]/90 text-[10px]"
+									>
+										Add to mic
+									</Button>
+								</div>
+								<div className="mt-2 text-[10px] text-slate-500">
+									Scanned: {availableVst3Plugins.length} plugin
+									{availableVst3Plugins.length === 1 ? "" : "s"}.
+								</div>
+								{isRenderingMicVst3Audio ? (
+									<div className="mt-2 flex items-center gap-2 text-[10px] text-amber-200">
+										<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+										<span>
+											{micVst3RenderStatusMessage ??
+												"Rendering the processed mic FX stem for preview and export."}
+										</span>
+									</div>
+								) : micVst3RenderError ? (
+									<div className="mt-2 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-[10px] text-rose-200">
+										{micVst3RenderError}
+									</div>
+								) : micVst3RenderStatusMessage ? (
+									<div className="mt-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[10px] text-emerald-200">
+										{micVst3RenderStatusMessage}
+									</div>
+								) : (
+									<div className="mt-2 text-[10px] text-slate-500">
+										When the rack is active, preview and export use the rendered mic FX
+										stem instead of the raw microphone track.
+									</div>
+								)}
+								<div className="mt-3 space-y-2">
+									{micAudioState.pluginChain.plugins.length === 0 ? (
+										<div className="rounded-lg border border-dashed border-white/10 px-3 py-3 text-[10px] text-slate-500">
+											No VST3 plugins in the mic chain yet.
+										</div>
+									) : (
+										micAudioState.pluginChain.plugins.map((plugin) => (
+											<div
+												key={plugin.id}
+												className="rounded-lg border border-white/5 bg-white/[0.03] px-3 py-3"
+											>
+												<div className="flex items-start justify-between gap-3">
+													<div className="min-w-0">
+														<div className="text-[11px] font-semibold text-slate-200">
+															{plugin.name}
+														</div>
+														<div className="mt-0.5 text-[10px] text-slate-500">
+															{plugin.vendor ?? "VST3"}
+															{plugin.version ? ` • v${plugin.version}` : ""}
+														</div>
+														<div className="mt-1 flex flex-wrap gap-1">
+															<div className="rounded-full border border-white/10 bg-black/20 px-2 py-0.5 text-[9px] text-slate-400">
+																{plugin.supportsEditor === false ? "No editor" : "Native UI"}
+															</div>
+															{plugin.parameters.length > 0 && (
+																<div className="rounded-full border border-white/10 bg-black/20 px-2 py-0.5 text-[9px] text-slate-400">
+																	{plugin.parameters.length} saved tweak
+																	{plugin.parameters.length === 1 ? "" : "s"}
+																</div>
+															)}
+														</div>
+														<div
+															className="mt-1 truncate font-mono text-[10px] text-slate-500"
+															title={plugin.filePath}
+														>
+															{plugin.filePath}
+														</div>
+													</div>
+													<Button
+														type="button"
+														variant="ghost"
+														onClick={() => onRemoveMicVst3Plugin?.(plugin.id)}
+														className="h-7 w-7 shrink-0 p-0 text-slate-500 hover:bg-white/10 hover:text-white"
+													>
+														<Trash2 className="h-3.5 w-3.5" />
+													</Button>
+												</div>
+												<div className="mt-3 flex flex-wrap items-center gap-2">
+													<div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/20 px-2 py-1">
+														<Switch
+															checked={plugin.enabled}
+															onCheckedChange={(checked) =>
+																onToggleMicVst3PluginEnabled?.(plugin.id, checked)
+															}
+														/>
+														<span className="text-[10px] text-slate-300">Enabled</span>
+													</div>
+													<Button
+														type="button"
+														variant="outline"
+														onClick={() =>
+															onToggleMicVst3PluginBypass?.(plugin.id, !plugin.bypassed)
+														}
+														className={cn(
+															"h-7 border-white/10 bg-white/5 px-3 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white",
+															plugin.bypassed && "border-amber-400/30 text-amber-200",
+														)}
+													>
+														{plugin.bypassed ? "Bypassed" : "Bypass"}
+													</Button>
+													<Button
+														type="button"
+														variant="outline"
+														onClick={() => onOpenMicVst3PluginEditor?.(plugin.id)}
+														disabled={
+															!onOpenMicVst3PluginEditor ||
+															plugin.supportsEditor === false ||
+															isOpeningMicVst3PluginId === plugin.id
+														}
+														className="h-7 border-white/10 bg-white/5 px-3 text-[10px] text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white"
+													>
+														{isOpeningMicVst3PluginId === plugin.id ? (
+															<LoaderCircle className="mr-2 h-3.5 w-3.5 animate-spin" />
+														) : null}
+														Open UI
+													</Button>
+												</div>
+											</div>
+										))
+									)}
+								</div>
+									</div>
+								)}
+							</AccordionContent>
+						</AccordionItem>
+					)}
 
 					<AccordionItem
-						value="background"
+						value="subtitles"
 						className="border-white/5 rounded-xl bg-white/[0.02] px-3"
 					>
 						<AccordionTrigger className="py-2.5 hover:no-underline">
 							<div className="flex items-center gap-2">
-								<Palette className="w-4 h-4 text-[#34B27B]" />
-								<span className="text-xs font-medium">{t("background.title")}</span>
+								<Captions className="w-4 h-4 text-[#34B27B]" />
+								<span className="text-xs font-medium text-slate-200">{t("subtitles.title")}</span>
 							</div>
 						</AccordionTrigger>
 						<AccordionContent className="pb-3">
-							<Tabs defaultValue="image" className="w-full">
-								<TabsList className="mb-2 bg-white/5 border border-white/5 p-0.5 w-full grid grid-cols-3 h-7 rounded-lg">
-									<TabsTrigger
-										value="image"
-										className="data-[state=active]:bg-[#34B27B] data-[state=active]:text-white text-slate-400 text-[10px] py-1 rounded-md transition-all"
-									>
-										{t("background.image")}
-									</TabsTrigger>
-									<TabsTrigger
-										value="color"
-										className="data-[state=active]:bg-[#34B27B] data-[state=active]:text-white text-slate-400 text-[10px] py-1 rounded-md transition-all"
-									>
-										{t("background.color")}
-									</TabsTrigger>
-									<TabsTrigger
-										value="gradient"
-										className="data-[state=active]:bg-[#34B27B] data-[state=active]:text-white text-slate-400 text-[10px] py-1 rounded-md transition-all"
-									>
-										{t("background.gradient")}
-									</TabsTrigger>
-								</TabsList>
+							<p className="text-[10px] leading-4 text-slate-500">{t("subtitles.description")}</p>
+					<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+						<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+							{t("subtitles.modelPath")}
+						</div>
+						<div
+							className="mt-1 truncate text-xs font-medium text-slate-200"
+							title={whisperModelPath ?? ""}
+						>
+							{whisperModelName}
+						</div>
+						{whisperModelPath && (
+							<div
+								className="mt-1 truncate font-mono text-[10px] text-slate-500"
+								title={whisperModelPath}
+							>
+								{whisperModelPath}
+							</div>
+						)}
+					</div>
+					<div className="mt-3 grid grid-cols-2 gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							onClick={onSelectWhisperModel}
+							disabled={isGeneratingSubtitles}
+							className="gap-2 border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+						>
+							<FolderOpen className="w-3.5 h-3.5" />
+							{t("subtitles.chooseModel")}
+						</Button>
+						<Button
+							type="button"
+							onClick={onGenerateSubtitles}
+							disabled={!whisperModelPath || isGeneratingSubtitles}
+							className="gap-2 bg-[#34B27B] text-white hover:bg-[#34B27B]/90 h-8 text-[10px]"
+						>
+							{isGeneratingSubtitles ? (
+								<LoaderCircle className="w-3.5 h-3.5 animate-spin" />
+							) : (
+								<Captions className="w-3.5 h-3.5" />
+							)}
+							{isGeneratingSubtitles ? t("subtitles.generating") : t("subtitles.generate")}
+						</Button>
+					</div>
+					<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+						<div className="flex items-center justify-between gap-2">
+							<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+								{t("subtitles.styleTitle")}
+							</div>
+							<div className="text-[10px] text-slate-500">
+								{generatedSubtitleCount > 0
+									? t("subtitles.generatedReady")
+									: t("subtitles.noGenerated")}
+							</div>
+						</div>
+						<div className="mt-2 grid grid-cols-2 gap-2">
+							{SUBTITLE_STYLE_PRESETS.map((preset) => (
+								<Button
+									key={preset.id}
+									type="button"
+									variant="outline"
+									onClick={() => onApplySubtitleStylePreset?.(preset.id)}
+									disabled={generatedSubtitleCount === 0}
+									className="justify-start whitespace-normal border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white min-h-10 h-auto py-2 text-[10px] leading-4 text-left"
+								>
+									{t(preset.labelKey)}
+								</Button>
+							))}
+						</div>
+					</div>
+					<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+						<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+							{t("subtitles.cleanupTitle")}
+						</div>
+						<div className="mt-2 grid grid-cols-2 gap-2">
+							<Button
+								type="button"
+								variant="outline"
+								onClick={onMergeSubtitleFragments}
+								disabled={generatedSubtitleCount === 0}
+								className="justify-start border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+							>
+								{t("subtitles.mergeShort")}
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								onClick={onSplitSubtitleLines}
+								disabled={generatedSubtitleCount === 0}
+								className="justify-start border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+							>
+								{t("subtitles.splitLong")}
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								onClick={onReplaceSubtitleTerms}
+								disabled={generatedSubtitleCount === 0}
+								className="justify-start border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+							>
+								{t("subtitles.replaceTerms")}
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								onClick={onCleanupSubtitlePunctuation}
+								disabled={generatedSubtitleCount === 0}
+								className="justify-start border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white h-8 text-[10px]"
+							>
+								{t("subtitles.fixPunctuation")}
+							</Button>
+						</div>
+					</div>
+					<div className="mt-3 rounded-lg border border-white/5 bg-black/20 px-3 py-2">
+						<div className="text-[10px] uppercase tracking-[0.18em] text-slate-500">
+							{t("subtitles.overlayTitle")}
+						</div>
+						<div className="mt-2 grid grid-cols-2 gap-2">
+							{SUBTITLE_TIMING_OVERLAY_TEMPLATES.map((template) => (
+								<Button
+									key={template.id}
+									type="button"
+									variant="outline"
+									onClick={() => onInsertSubtitleTimingOverlay?.(template.id)}
+									disabled={generatedSubtitleCount === 0}
+									className="justify-start whitespace-normal border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white min-h-10 h-auto py-2 text-[10px] leading-4 text-left"
+								>
+									{t(template.labelKey)}
+								</Button>
+							))}
+						</div>
+					</div>
+							<p className="mt-2 text-[10px] leading-4 text-slate-500">{t("subtitles.replaceHint")}</p>
+							<p className="mt-2 text-[10px] leading-4 text-slate-500">{t("subtitles.overlayHint")}</p>
+						</AccordionContent>
+					</AccordionItem>
 
-								<div className="max-h-[min(200px,25vh)] overflow-y-auto custom-scrollbar">
-									<TabsContent value="image" className="mt-0 space-y-2">
-										<input
-											type="file"
-											ref={fileInputRef}
-											onChange={handleImageUpload}
-											accept=".jpg,.jpeg,image/jpeg"
-											className="hidden"
-										/>
-										<Button
-											onClick={() => fileInputRef.current?.click()}
-											variant="outline"
-											className="w-full gap-2 bg-white/5 text-slate-200 border-white/10 hover:bg-[#34B27B] hover:text-white hover:border-[#34B27B] transition-all h-7 text-[10px]"
-										>
-											<Upload className="w-3 h-3" />
-											{t("background.uploadCustom")}
-										</Button>
-
-										<div className="grid grid-cols-7 gap-1.5">
-											{customImages.map((imageUrl, idx) => {
-												const isSelected = selected === imageUrl;
-												return (
-													<div
-														key={`custom-${idx}`}
-														className={cn(
-															"aspect-square w-9 h-9 rounded-md border-2 overflow-hidden cursor-pointer transition-all duration-200 relative group shadow-sm",
-															isSelected
-																? "border-[#34B27B] ring-1 ring-[#34B27B]/30"
-																: "border-white/10 hover:border-[#34B27B]/40 opacity-80 hover:opacity-100 bg-white/5",
-														)}
-														style={{
-															backgroundImage: `url(${imageUrl})`,
-															backgroundSize: "cover",
-															backgroundPosition: "center",
-														}}
-														onClick={() => onWallpaperChange(imageUrl)}
-														role="button"
-													>
-														<button
-															onClick={(e) => handleRemoveCustomImage(imageUrl, e)}
-															className="absolute top-0.5 right-0.5 w-3 h-3 bg-red-500/90 hover:bg-red-500 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10"
-														>
-															<X className="w-2 h-2 text-white" />
-														</button>
-													</div>
-												);
-											})}
-
-											{(wallpaperPaths.length > 0
-												? wallpaperPaths
-												: WALLPAPER_RELATIVE.map((p) => `/${p}`)
-											).map((path) => {
-												const isSelected = (() => {
-													if (!selected) return false;
-													if (selected === path) return true;
-													try {
-														const clean = (s: string) =>
-															s.replace(/^file:\/\//, "").replace(/^\//, "");
-														if (clean(selected).endsWith(clean(path))) return true;
-														if (clean(path).endsWith(clean(selected))) return true;
-													} catch {
-														// Best-effort comparison; fallback to strict match.
-													}
-													return false;
-												})();
-												return (
-													<div
-														key={path}
-														className={cn(
-															"aspect-square w-9 h-9 rounded-md border-2 overflow-hidden cursor-pointer transition-all duration-200 shadow-sm",
-															isSelected
-																? "border-[#34B27B] ring-1 ring-[#34B27B]/30"
-																: "border-white/10 hover:border-[#34B27B]/40 opacity-80 hover:opacity-100 bg-white/5",
-														)}
-														style={{
-															backgroundImage: `url(${path})`,
-															backgroundSize: "cover",
-															backgroundPosition: "center",
-														}}
-														onClick={() => onWallpaperChange(path)}
-														role="button"
-													/>
-												);
-											})}
-										</div>
-									</TabsContent>
-
-									<TabsContent value="color" className="mt-0">
-										<div className="p-1">
-											<Block
-												color={selectedColor}
-												colors={colorPalette}
-												onChange={(color) => {
-													setSelectedColor(color.hex);
-													onWallpaperChange(color.hex);
-												}}
-												style={{
-													width: "100%",
-													borderRadius: "8px",
-												}}
-											/>
-										</div>
-									</TabsContent>
-
-									<TabsContent value="gradient" className="mt-0">
-										<div className="grid grid-cols-7 gap-1.5">
-											{GRADIENTS.map((g, idx) => (
-												<div
-													key={g}
-													className={cn(
-														"aspect-square w-9 h-9 rounded-md border-2 overflow-hidden cursor-pointer transition-all duration-200 shadow-sm",
-														gradient === g
-															? "border-[#34B27B] ring-1 ring-[#34B27B]/30"
-															: "border-white/10 hover:border-[#34B27B]/40 opacity-80 hover:opacity-100 bg-white/5",
-													)}
-													style={{ background: g }}
-													aria-label={t("background.gradientLabel", { index: idx + 1 })}
-													onClick={() => {
-														setGradient(g);
-														onWallpaperChange(g);
-													}}
-													role="button"
-												/>
-											))}
-										</div>
-									</TabsContent>
-								</div>
-							</Tabs>
+					<AccordionItem value="cta" className="border-white/5 rounded-xl bg-white/[0.02] px-3">
+						<AccordionTrigger className="py-2.5 hover:no-underline">
+							<div className="flex items-center gap-2">
+								<Star className="w-4 h-4 text-[#34B27B]" />
+								<span className="text-xs font-medium text-slate-200">{t("cta.title")}</span>
+							</div>
+						</AccordionTrigger>
+						<AccordionContent className="pb-3">
+							<p className="text-[10px] leading-4 text-slate-500">{t("cta.description")}</p>
+							<div className="mt-3 grid grid-cols-1 gap-2">
+						{CTA_TEMPLATES.map((template) => (
+							<Button
+								key={template.id}
+								type="button"
+								variant="outline"
+								onClick={() => onInsertCtaTemplate?.(template.id)}
+								className="justify-start whitespace-normal border-white/10 bg-white/5 text-slate-200 hover:border-white/20 hover:bg-white/10 hover:text-white min-h-11 h-auto py-2 text-[10px] leading-4 text-left"
+							>
+								{t(template.labelKey)}
+							</Button>
+						))}
+							</div>
 						</AccordionContent>
 					</AccordionItem>
 				</Accordion>
+
+				{exportedFilePath && (
+					<div className="mb-3 rounded-xl border border-emerald-400/20 bg-emerald-500/10 px-3 py-3">
+						<div className="flex items-start justify-between gap-3">
+							<div className="min-w-0">
+								<div className="text-[11px] font-semibold text-emerald-200">
+									Last exported file
+								</div>
+								<div className="mt-1 text-[10px] text-emerald-100/80">
+									{exportedFileName ?? "Saved export"}
+								</div>
+								<div
+									className="mt-1 break-all font-mono text-[10px] text-emerald-100/60"
+									title={exportedFilePath}
+								>
+									{exportedFilePath}
+								</div>
+							</div>
+							<Button
+								type="button"
+								variant="outline"
+								onClick={onShowExportedFile}
+								disabled={!onShowExportedFile}
+								className="h-8 shrink-0 border-emerald-300/20 bg-white/5 px-3 text-[10px] text-emerald-100 hover:border-emerald-200/30 hover:bg-white/10 hover:text-white"
+							>
+								Show in folder
+							</Button>
+						</div>
+					</div>
+				)}
+
+				<SocialPublishPanel exportedFilePath={exportedFilePath} />
 			</div>
 
 			{showCropModal && cropRegion && onCropChange && (
@@ -1273,6 +2803,21 @@ export function SettingsPanel({
 								/>
 							</div>
 						</div>
+					</div>
+				)}
+
+				{unsavedExport && (
+					<div className="mb-3 rounded-xl border border-indigo-400/20 bg-indigo-500/10 px-3 py-3">
+						<div className="text-[11px] font-semibold text-indigo-100">Export is ready to save</div>
+						<div className="mt-1 text-[10px] text-indigo-100/70">
+							The render finished, but the save dialog was canceled. Pick a location and the
+							file will be written without re-exporting.
+						</div>
+						{unsavedExportFileName && (
+							<div className="mt-1 font-mono text-[10px] text-indigo-100/60">
+								{unsavedExportFileName}
+							</div>
+						)}
 					</div>
 				)}
 

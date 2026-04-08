@@ -9,6 +9,7 @@
 	"hints": {
 		"pressZoom": "Presiona Z para agregar zoom",
 		"pressTrim": "Presiona T para agregar recorte",
+		"generatedSubtitles": "Genera subtítulos para poblar esta fila",
 		"pressAnnotation": "Presiona A para agregar anotación",
 		"pressSpeed": "Presiona S para agregar velocidad"
 	},
@@ -18,9 +19,14 @@
 		"zoomItem": "Zoom {{index}}",
 		"trimItem": "Recorte {{index}}",
 		"speedItem": "Velocidad {{index}}",
+		"subtitleItem": "Subtítulo",
 		"annotationItem": "Anotación",
 		"imageItem": "Imagen",
 		"emptyText": "Texto vacío"
+	},
+	"rows": {
+		"subtitles": "SUB",
+		"overlays": "OVR"
 	},
 	"emptyState": {
 		"noVideo": "No hay video cargado",

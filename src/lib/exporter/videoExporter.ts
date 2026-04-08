@@ -1,6 +1,9 @@
 import type {
 	AnnotationRegion,
+	AudioDuckingSettings,
+	AudioTrackMixSettings,
 	CropRegion,
+	SafeZonePreset,
 	SpeedRegion,
 	TrimRegion,
 	WebcamLayoutPreset,
@@ -19,6 +22,9 @@ const ENCODER_FLUSH_TIMEOUT_MS = 20_000;
 interface VideoExporterConfig extends ExportConfig {
 	videoUrl: string;
 	webcamVideoUrl?: string;
+	webcamAiCutoutVideoUrl?: string;
+	micAudioUrl?: string;
+	systemAudioUrl?: string;
 	wallpaper: string;
 	zoomRegions: ZoomRegion[];
 	trimRegions?: TrimRegion[];
@@ -26,18 +32,37 @@ interface VideoExporterConfig extends ExportConfig {
 	showShadow: boolean;
 	shadowIntensity: number;
 	showBlur: boolean;
+	mouseSpotlightEnabled?: boolean;
 	motionBlurAmount?: number;
 	borderRadius?: number;
 	padding?: number;
+	safeZonePreset?: SafeZonePreset;
 	videoPadding?: number;
 	cropRegion: CropRegion;
+	screenFramingMode?: import("@/components/video-editor/types").ScreenFramingMode;
+	screenPosition?: import("@/components/video-editor/types").ScreenPosition | null;
 	webcamLayoutPreset?: WebcamLayoutPreset;
+	webcamBackgroundMode?: import("@/components/video-editor/types").WebcamBackgroundMode;
+	webcamBackgroundImagePath?: string | null;
+	webcamBackgroundVideoPath?: string | null;
+	webcamSegmentationModelPath?: string | null;
 	webcamMaskShape?: import("@/components/video-editor/types").WebcamMaskShape;
 	webcamPosition?: { cx: number; cy: number } | null;
+	webcamContentPosition?: import("@/components/video-editor/types").WebcamContentPosition;
+	webcamScale?: number;
+	webcamNoiseReduction?: number;
+	webcamCutoutThreshold?: number;
+	webcamCutoutFeather?: number;
+	webcamCutoutBlurStrength?: number;
+	webcamSegmentationQuality?: import("@/components/video-editor/types").WebcamSegmentationQuality;
+	webcamStackPosition?: import("@/components/video-editor/types").WebcamStackPosition;
 	annotationRegions?: AnnotationRegion[];
 	previewWidth?: number;
 	previewHeight?: number;
 	cursorTelemetry?: import("@/components/video-editor/types").CursorTelemetryPoint[];
+	micAudio?: AudioTrackMixSettings;
+	systemAudio?: AudioTrackMixSettings;
+	audioDucking?: AudioDuckingSettings;
 	onProgress?: (progress: ExportProgress) => void;
 }
 
@@ -49,6 +74,7 @@ export class VideoExporter {
 	private muxer: VideoMuxer | null = null;
 	private audioProcessor: AudioProcessor | null = null;
 	private webcamDecoder: StreamingVideoDecoder | null = null;
+	private webcamAiCutoutDecoder: StreamingVideoDecoder | null = null;
 	private cancelled = false;
 	private encodeQueue = 0;
 	// Keep a smaller queue for software encoding so Windows does not balloon memory.
@@ -100,10 +126,15 @@ export class VideoExporter {
 		encoderPreference: HardwareAcceleration,
 	): Promise<ExportResult> {
 		let webcamFrameQueue: AsyncVideoFrameQueue | null = null;
+		let webcamAiCutoutFrameQueue: AsyncVideoFrameQueue | null = null;
 		let stopWebcamDecode = false;
+		let stopWebcamAiCutoutDecode = false;
 		let webcamDecodeError: Error | null = null;
+		let webcamAiCutoutDecodeError: Error | null = null;
 		let webcamDecodePromise: Promise<void> | null = null;
+		let webcamAiCutoutDecodePromise: Promise<void> | null = null;
 		let webcamDecoder: StreamingVideoDecoder | null = null;
+		let webcamAiCutoutDecoder: StreamingVideoDecoder | null = null;
 
 		this.cleanup();
 		this.cancelled = false;
@@ -118,6 +149,13 @@ export class VideoExporter {
 				webcamDecoder = new StreamingVideoDecoder();
 				this.webcamDecoder = webcamDecoder;
 				webcamInfo = await webcamDecoder.loadMetadata(this.config.webcamVideoUrl);
+			} else if (this.config.webcamAiCutoutVideoUrl) {
+				webcamAiCutoutDecoder = new StreamingVideoDecoder();
+				this.webcamAiCutoutDecoder = webcamAiCutoutDecoder;
+				webcamInfo = await webcamAiCutoutDecoder.loadMetadata(this.config.webcamAiCutoutVideoUrl);
+				webcamAiCutoutDecoder.destroy();
+				webcamAiCutoutDecoder = null;
+				this.webcamAiCutoutDecoder = null;
 			}
 
 			const renderer = new FrameRenderer({
@@ -128,16 +166,32 @@ export class VideoExporter {
 				showShadow: this.config.showShadow,
 				shadowIntensity: this.config.shadowIntensity,
 				showBlur: this.config.showBlur,
+				mouseSpotlightEnabled: this.config.mouseSpotlightEnabled,
 				motionBlurAmount: this.config.motionBlurAmount,
 				borderRadius: this.config.borderRadius,
 				padding: this.config.padding,
+				safeZonePreset: this.config.safeZonePreset,
 				cropRegion: this.config.cropRegion,
+				screenFramingMode: this.config.screenFramingMode,
+				screenPosition: this.config.screenPosition,
 				videoWidth: videoInfo.width,
 				videoHeight: videoInfo.height,
 				webcamSize: webcamInfo ? { width: webcamInfo.width, height: webcamInfo.height } : null,
 				webcamLayoutPreset: this.config.webcamLayoutPreset,
+				webcamBackgroundMode: this.config.webcamBackgroundMode,
+				webcamBackgroundImagePath: this.config.webcamBackgroundImagePath,
+				webcamBackgroundVideoPath: this.config.webcamBackgroundVideoPath,
+				webcamSegmentationModelPath: this.config.webcamSegmentationModelPath,
 				webcamMaskShape: this.config.webcamMaskShape,
 				webcamPosition: this.config.webcamPosition,
+				webcamContentPosition: this.config.webcamContentPosition,
+				webcamScale: this.config.webcamScale,
+				webcamNoiseReduction: this.config.webcamNoiseReduction,
+				webcamCutoutThreshold: this.config.webcamCutoutThreshold,
+				webcamCutoutFeather: this.config.webcamCutoutFeather,
+				webcamCutoutBlurStrength: this.config.webcamCutoutBlurStrength,
+				webcamSegmentationQuality: this.config.webcamSegmentationQuality,
+				webcamStackPosition: this.config.webcamStackPosition,
 				annotationRegions: this.config.annotationRegions,
 				speedRegions: this.config.speedRegions,
 				previewWidth: this.config.previewWidth,
@@ -149,7 +203,9 @@ export class VideoExporter {
 
 			await this.initializeEncoder(encoderPreference);
 
-			const hasAudio = videoInfo.hasAudio;
+			const hasAudio = Boolean(
+				videoInfo.hasAudio || this.config.micAudioUrl || this.config.systemAudioUrl,
+			);
 			const muxer = new VideoMuxer(this.config, hasAudio);
 			this.muxer = muxer;
 			await muxer.initialize();
@@ -174,6 +230,9 @@ export class VideoExporter {
 					: this.MAX_ENCODE_QUEUE;
 
 			webcamFrameQueue = this.config.webcamVideoUrl ? new AsyncVideoFrameQueue() : null;
+			webcamAiCutoutFrameQueue = this.config.webcamAiCutoutVideoUrl
+				? new AsyncVideoFrameQueue()
+				: null;
 			webcamDecodePromise =
 				webcamDecoder && webcamFrameQueue
 					? (() => {
@@ -207,6 +266,49 @@ export class VideoExporter {
 								});
 						})()
 					: null;
+			if (this.config.webcamAiCutoutVideoUrl) {
+				webcamAiCutoutDecoder = new StreamingVideoDecoder();
+				this.webcamAiCutoutDecoder = webcamAiCutoutDecoder;
+				await webcamAiCutoutDecoder.loadMetadata(this.config.webcamAiCutoutVideoUrl);
+			}
+			webcamAiCutoutDecodePromise =
+				webcamAiCutoutDecoder && webcamAiCutoutFrameQueue
+					? (() => {
+							const queue = webcamAiCutoutFrameQueue;
+							return webcamAiCutoutDecoder
+								.decodeAll(
+									this.config.frameRate,
+									this.config.trimRegions,
+									this.config.speedRegions,
+									async (webcamAiCutoutFrame) => {
+										while (
+											queue.length >= 12 &&
+											!this.cancelled &&
+											!stopWebcamAiCutoutDecode
+										) {
+											await new Promise((resolve) => setTimeout(resolve, 2));
+										}
+										if (this.cancelled || stopWebcamAiCutoutDecode) {
+											webcamAiCutoutFrame.close();
+											return;
+										}
+										queue.enqueue(webcamAiCutoutFrame);
+									},
+								)
+								.catch((error) => {
+									webcamAiCutoutDecodeError =
+										error instanceof Error ? error : new Error(String(error));
+									throw webcamAiCutoutDecodeError;
+								})
+								.finally(() => {
+									if (webcamAiCutoutDecodeError) {
+										queue.fail(webcamAiCutoutDecodeError);
+									} else {
+										queue.close();
+									}
+								});
+						})()
+					: null;
 
 			await streamingDecoder.decodeAll(
 				this.config.frameRate,
@@ -214,6 +316,7 @@ export class VideoExporter {
 				this.config.speedRegions,
 				async (videoFrame, _exportTimestampUs, sourceTimestampMs) => {
 					let webcamFrame: VideoFrame | null = null;
+					let webcamAiCutoutFrame: VideoFrame | null = null;
 					try {
 						if (this.cancelled) {
 							return;
@@ -225,12 +328,20 @@ export class VideoExporter {
 
 						const timestamp = frameIndex * frameDuration;
 						webcamFrame = webcamFrameQueue ? await webcamFrameQueue.dequeue() : null;
+						webcamAiCutoutFrame = webcamAiCutoutFrameQueue
+							? await webcamAiCutoutFrameQueue.dequeue()
+							: null;
 						if (this.cancelled) {
 							return;
 						}
 
 						const sourceTimestampUs = sourceTimestampMs * 1000;
-						await renderer.renderFrame(videoFrame, sourceTimestampUs, webcamFrame);
+						await renderer.renderFrame(
+							videoFrame,
+							sourceTimestampUs,
+							webcamFrame,
+							webcamAiCutoutFrame,
+						);
 
 						const canvas = renderer.getCanvas();
 
@@ -291,6 +402,7 @@ export class VideoExporter {
 					} finally {
 						videoFrame.close();
 						webcamFrame?.close();
+						webcamAiCutoutFrame?.close();
 					}
 				},
 			);
@@ -304,9 +416,13 @@ export class VideoExporter {
 			}
 
 			stopWebcamDecode = true;
+			stopWebcamAiCutoutDecode = true;
 			webcamFrameQueue?.destroy();
+			webcamAiCutoutFrameQueue?.destroy();
 			webcamDecoder?.cancel();
+			webcamAiCutoutDecoder?.cancel();
 			await webcamDecodePromise;
+			await webcamAiCutoutDecodePromise;
 
 			if (this.encoder && this.encoder.state === "configured") {
 				await this.withTimeout(
@@ -344,6 +460,13 @@ export class VideoExporter {
 						this.config.trimRegions,
 						this.config.speedRegions,
 						readEndSec,
+						{
+							micAudioUrl: this.config.micAudioUrl,
+							systemAudioUrl: this.config.systemAudioUrl,
+							micAudio: this.config.micAudio,
+							systemAudio: this.config.systemAudio,
+							audioDucking: this.config.audioDucking,
+						},
 					);
 				}
 			}
@@ -352,10 +475,16 @@ export class VideoExporter {
 			return { success: true, blob };
 		} finally {
 			stopWebcamDecode = true;
+			stopWebcamAiCutoutDecode = true;
 			webcamFrameQueue?.destroy();
+			webcamAiCutoutFrameQueue?.destroy();
 			webcamDecoder?.cancel();
+			webcamAiCutoutDecoder?.cancel();
 			if (webcamDecodePromise) {
 				await webcamDecodePromise.catch(() => undefined);
+			}
+			if (webcamAiCutoutDecodePromise) {
+				await webcamAiCutoutDecodePromise.catch(() => undefined);
 			}
 		}
 	}
@@ -464,6 +593,9 @@ export class VideoExporter {
 		if (this.webcamDecoder) {
 			this.webcamDecoder.cancel();
 		}
+		if (this.webcamAiCutoutDecoder) {
+			this.webcamAiCutoutDecoder.cancel();
+		}
 		if (this.audioProcessor) {
 			this.audioProcessor.cancel();
 		}
@@ -498,6 +630,15 @@ export class VideoExporter {
 				console.warn("Error destroying webcam decoder:", e);
 			}
 			this.webcamDecoder = null;
+		}
+
+		if (this.webcamAiCutoutDecoder) {
+			try {
+				this.webcamAiCutoutDecoder.destroy();
+			} catch (e) {
+				console.warn("Error destroying webcam AI cutout decoder:", e);
+			}
+			this.webcamAiCutoutDecoder = null;
 		}
 
 		if (this.renderer) {

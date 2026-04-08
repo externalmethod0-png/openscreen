@@ -7,15 +7,82 @@ export type { WebcamLayoutPreset };
 export const DEFAULT_WEBCAM_LAYOUT_PRESET: WebcamLayoutPreset = "picture-in-picture";
 
 export type WebcamMaskShape = "rectangle" | "circle" | "square" | "rounded";
+export type WebcamStackPosition = "top" | "bottom";
+export type WebcamBackgroundMode =
+	| "original"
+	| "cutout"
+	| "cutout-blur"
+	| "cutout-image"
+	| "cutout-video";
+export type WebcamCutoutBackend = "mediapipe" | "backgroundremover";
+export type WebcamSegmentationQuality = "fast" | "balanced" | "high";
 
 export const DEFAULT_WEBCAM_MASK_SHAPE: WebcamMaskShape = "rectangle";
+export const DEFAULT_WEBCAM_STACK_POSITION: WebcamStackPosition = "bottom";
+export const DEFAULT_WEBCAM_BACKGROUND_MODE: WebcamBackgroundMode = "original";
+export const DEFAULT_WEBCAM_CUTOUT_BACKEND: WebcamCutoutBackend = "mediapipe";
+export const DEFAULT_WEBCAM_SEGMENTATION_QUALITY: WebcamSegmentationQuality = "balanced";
+export const DEFAULT_WEBCAM_CUTOUT_THRESHOLD = 0.55;
+export const DEFAULT_WEBCAM_CUTOUT_FEATHER = 0.18;
+export const DEFAULT_WEBCAM_CUTOUT_BLUR_STRENGTH = 0;
 
 export interface WebcamPosition {
 	cx: number; // normalized horizontal center (0-1)
 	cy: number; // normalized vertical center (0-1)
 }
 
+export interface WebcamContentPosition {
+	cx: number; // normalized crop anchor inside webcam source (0-1)
+	cy: number; // normalized crop anchor inside webcam source (0-1)
+}
+
 export const DEFAULT_WEBCAM_POSITION: WebcamPosition | null = null;
+export const DEFAULT_WEBCAM_CONTENT_POSITION: WebcamContentPosition = {
+	cx: 0.5,
+	cy: 0.5,
+};
+export const DEFAULT_WEBCAM_SCALE = 1;
+export const DEFAULT_WEBCAM_NOISE_REDUCTION = 0;
+
+export function clampWebcamCutoutThreshold(value: number): number {
+	if (!Number.isFinite(value)) {
+		return DEFAULT_WEBCAM_CUTOUT_THRESHOLD;
+	}
+
+	return Math.min(0.95, Math.max(0.05, value));
+}
+
+export function clampWebcamCutoutFeather(value: number): number {
+	if (!Number.isFinite(value)) {
+		return DEFAULT_WEBCAM_CUTOUT_FEATHER;
+	}
+
+	return Math.min(0.6, Math.max(0, value));
+}
+
+export function clampWebcamCutoutBlurStrength(value: number): number {
+	if (!Number.isFinite(value)) {
+		return DEFAULT_WEBCAM_CUTOUT_BLUR_STRENGTH;
+	}
+
+	return Math.min(16, Math.max(0, value));
+}
+
+export interface ScreenPosition {
+	cx: number; // normalized horizontal framing anchor (0-1)
+	cy: number; // normalized vertical framing anchor (0-1)
+}
+
+export type ScreenFramingMode = "manual" | "cursor-follow";
+export type SafeZonePreset = "off" | "tiktok" | "reels" | "shorts";
+
+export const DEFAULT_SCREEN_POSITION: ScreenPosition = {
+	cx: 0.5,
+	cy: 0.5,
+};
+
+export const DEFAULT_SCREEN_FRAMING_MODE: ScreenFramingMode = "manual";
+export const DEFAULT_SAFE_ZONE_PRESET: SafeZonePreset = "off";
 
 export interface ZoomFocus {
 	cx: number; // normalized horizontal center (0-1)
@@ -44,6 +111,22 @@ export interface TrimRegion {
 }
 
 export type AnnotationType = "text" | "image" | "figure";
+export type AnnotationEnterAnimationPreset = "none" | "typewriter";
+export type AnnotationExitAnimationPreset = "none" | "keyboard-delete";
+export type CtaService = "boosty" | "telegram" | "youtube" | "tiktok" | "instagram";
+
+export interface AnnotationAnimation {
+	enterPreset: AnnotationEnterAnimationPreset;
+	exitPreset: AnnotationExitAnimationPreset;
+	enterDurationMs: number;
+	exitDurationMs: number;
+}
+
+export interface CtaBlockConfig {
+	service: CtaService;
+	eyebrow: string;
+	variant: "social-pill";
+}
 
 export type ArrowDirection =
 	| "up"
@@ -95,6 +178,8 @@ export interface AnnotationRegion {
 	style: AnnotationTextStyle;
 	zIndex: number;
 	figureData?: FigureData;
+	animation?: AnnotationAnimation;
+	ctaBlock?: CtaBlockConfig;
 }
 
 export const DEFAULT_ANNOTATION_POSITION: AnnotationPosition = {
@@ -118,6 +203,13 @@ export const DEFAULT_ANNOTATION_STYLE: AnnotationTextStyle = {
 	textAlign: "center",
 };
 
+export const DEFAULT_ANNOTATION_ANIMATION: AnnotationAnimation = {
+	enterPreset: "none",
+	exitPreset: "none",
+	enterDurationMs: 0,
+	exitDurationMs: 0,
+};
+
 export const DEFAULT_FIGURE_DATA: FigureData = {
 	arrowDirection: "right",
 	color: "#34B27B",
@@ -138,7 +230,10 @@ export const DEFAULT_CROP_REGION: CropRegion = {
 	height: 1,
 };
 
-export type PlaybackSpeed = 0.25 | 0.5 | 0.75 | 1.25 | 1.5 | 1.75 | 2;
+export type PlaybackSpeed = number;
+
+export const MIN_PLAYBACK_SPEED = 0.25;
+export const MAX_PLAYBACK_SPEED = 100;
 
 export interface SpeedRegion {
 	id: string;
@@ -146,6 +241,97 @@ export interface SpeedRegion {
 	endMs: number;
 	speed: PlaybackSpeed;
 }
+
+export type AudioTrackId = "mic" | "system";
+
+export interface AudioAutomationPoint {
+	id: string;
+	timeMs: number;
+	gain: number;
+}
+
+export type AudioPluginFormat = "vst3";
+export type AudioPluginDiscoverySource = "system" | "custom";
+export type AudioPluginParameterValue = number | boolean | string;
+
+export interface AudioPluginParameterState {
+	id: string;
+	label: string;
+	type: "number" | "boolean" | "string";
+	value: AudioPluginParameterValue;
+	defaultValue: AudioPluginParameterValue | null;
+	minValue: number | null;
+	maxValue: number | null;
+	stepSize: number | null;
+	units: string | null;
+	validValues: AudioPluginParameterValue[] | null;
+}
+
+export interface Vst3PluginDescriptor {
+	id: string;
+	name: string;
+	filePath: string;
+	vendor: string | null;
+	discoveredFrom: AudioPluginDiscoverySource;
+	version?: string | null;
+	isEffect?: boolean;
+	isInstrument?: boolean;
+	supportsEditor?: boolean;
+	validationError?: string | null;
+}
+
+export interface AudioPluginInstance {
+	id: string;
+	format: AudioPluginFormat;
+	name: string;
+	filePath: string;
+	vendor: string | null;
+	version?: string | null;
+	enabled: boolean;
+	bypassed: boolean;
+	supportsEditor?: boolean;
+	parameters: AudioPluginParameterState[];
+}
+
+export interface AudioPluginChainSettings {
+	enabled: boolean;
+	plugins: AudioPluginInstance[];
+}
+
+export const DEFAULT_AUDIO_PLUGIN_CHAIN_SETTINGS: AudioPluginChainSettings = {
+	enabled: true,
+	plugins: [],
+};
+
+export interface AudioTrackMixSettings {
+	enabled: boolean;
+	baseGain: number;
+	automationPoints: AudioAutomationPoint[];
+	pluginChain: AudioPluginChainSettings;
+}
+
+export interface AudioDuckingSettings {
+	enabled: boolean;
+	amount: number;
+	threshold: number;
+	attackMs: number;
+	releaseMs: number;
+}
+
+export const DEFAULT_AUDIO_TRACK_MIX_SETTINGS: AudioTrackMixSettings = {
+	enabled: true,
+	baseGain: 1,
+	automationPoints: [],
+	pluginChain: DEFAULT_AUDIO_PLUGIN_CHAIN_SETTINGS,
+};
+
+export const DEFAULT_AUDIO_DUCKING_SETTINGS: AudioDuckingSettings = {
+	enabled: false,
+	amount: 0.6,
+	threshold: 0.035,
+	attackMs: 90,
+	releaseMs: 260,
+};
 
 export const SPEED_OPTIONS: Array<{ speed: PlaybackSpeed; label: string }> = [
 	{ speed: 0.25, label: "0.25×" },
@@ -158,6 +344,22 @@ export const SPEED_OPTIONS: Array<{ speed: PlaybackSpeed; label: string }> = [
 ];
 
 export const DEFAULT_PLAYBACK_SPEED: PlaybackSpeed = 1.5;
+
+export function clampPlaybackSpeed(value: number): PlaybackSpeed {
+	if (!Number.isFinite(value)) {
+		return DEFAULT_PLAYBACK_SPEED;
+	}
+
+	return Math.min(MAX_PLAYBACK_SPEED, Math.max(MIN_PLAYBACK_SPEED, value));
+}
+
+export function formatPlaybackSpeedLabel(speed: number): string {
+	const normalizedSpeed = clampPlaybackSpeed(speed);
+	const precision =
+		normalizedSpeed >= 10 ? 0 : normalizedSpeed >= 1 ? 2 : normalizedSpeed >= 0.5 ? 2 : 3;
+	const formatted = normalizedSpeed.toFixed(precision).replace(/\.?0+$/, "");
+	return `${formatted}x`;
+}
 
 export const ZOOM_DEPTH_SCALES: Record<ZoomDepth, number> = {
 	1: 1.25,
