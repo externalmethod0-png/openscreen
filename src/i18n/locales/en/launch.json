@@ -24,6 +24,21 @@
 		"noneFound": "No camera found",
 		"unavailable": "Camera unavailable"
 	},
+	"plugins": {
+		"enableMouse": "Enable mouse plugin",
+		"disableMouse": "Disable mouse plugin",
+		"enableKeysee": "Enable Keysee plugin",
+		"keyseeEnabled": "Keysee plugin enabled for new recordings",
+		"keyseeReady": "Keysee auto-launch is enabled",
+		"keyseeMissing": "Keysee.exe is missing",
+		"keyseeWindowsOnly": "Keysee plugin is available on Windows only",
+		"keyseeSelectionRequired": "Recording cancelled: Keysee.exe was not selected",
+		"keyseeLaunchFailed": "Recording cancelled: OpenScreen could not start Keysee",
+		"selectKeysee": "Select Keysee.exe",
+		"launchKeysee": "Launch Keysee now",
+		"webcamPermissionFailed": "Camera access check failed",
+		"webcamPermissionBlocked": "Camera access is blocked"
+	},
 	"sourceSelector": {
 		"loading": "Loading sources...",
 		"screens": "Screens ({{count}})",
@@ -32,6 +47,17 @@
 	},
 	"recording": {
 		"selectSource": "Please select a source to record"
+	},
+	"presets": {
+		"label": "Preset",
+		"verticalTutorial": {
+			"label": "Vertical Tutorial",
+			"description": "9:16 vertical workflow for music tutorials and shorts."
+		},
+		"horizontalStudio": {
+			"label": "Horizontal Studio",
+			"description": "Native widescreen workflow for longer demos and lessons."
+		}
 	},
 	"language": "Language"
 }

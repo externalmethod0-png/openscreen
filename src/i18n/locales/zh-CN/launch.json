@@ -24,6 +24,21 @@
 		"noneFound": "未找到摄像头",
 		"unavailable": "摄像头不可用"
 	},
+	"plugins": {
+		"enableMouse": "Enable mouse plugin",
+		"disableMouse": "Disable mouse plugin",
+		"enableKeysee": "Enable Keysee plugin",
+		"keyseeEnabled": "Keysee plugin enabled for new recordings",
+		"keyseeReady": "Keysee auto-launch is enabled",
+		"keyseeMissing": "Keysee.exe is missing",
+		"keyseeWindowsOnly": "Keysee plugin is available on Windows only",
+		"keyseeSelectionRequired": "Recording cancelled: Keysee.exe was not selected",
+		"keyseeLaunchFailed": "Recording cancelled: OpenScreen could not start Keysee",
+		"selectKeysee": "Select Keysee.exe",
+		"launchKeysee": "Launch Keysee now",
+		"webcamPermissionFailed": "Camera access check failed",
+		"webcamPermissionBlocked": "Camera access is blocked"
+	},
 	"sourceSelector": {
 		"loading": "正在加载源...",
 		"screens": "屏幕 ({{count}})",
@@ -32,6 +47,17 @@
 	},
 	"recording": {
 		"selectSource": "请选择要录制的源"
+	},
+	"presets": {
+		"label": "Preset",
+		"verticalTutorial": {
+			"label": "Vertical Tutorial",
+			"description": "9:16 vertical workflow for music tutorials and shorts."
+		},
+		"horizontalStudio": {
+			"label": "Horizontal Studio",
+			"description": "Native widescreen workflow for longer demos and lessons."
+		}
 	},
 	"language": "语言"
 }

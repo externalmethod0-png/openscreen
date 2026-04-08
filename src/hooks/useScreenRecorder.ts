@@ -2,7 +2,9 @@ import { fixWebmDuration } from "@fix-webm-duration/fix";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
-import { requestCameraAccess } from "@/lib/requestCameraAccess";
+import { normalizeRecordingPluginIds, type RecordingPluginId } from "@/lib/recordingPlugins";
+import type { RecordingMarker } from "@/lib/recordingSession";
+import { type SessionPresetId } from "@/lib/sessionPresets";
 
 const TARGET_FRAME_RATE = 60;
 const MIN_FRAME_RATE = 30;
@@ -30,6 +32,8 @@ const CHROME_MEDIA_SOURCE = "desktop";
 const RECORDING_FILE_PREFIX = "recording-";
 const VIDEO_FILE_EXTENSION = ".webm";
 const WEBCAM_FILE_SUFFIX = "-webcam";
+const MIC_FILE_SUFFIX = "-mic";
+const SYSTEM_FILE_SUFFIX = "-system";
 
 const AUDIO_BITRATE_VOICE = 128_000;
 const AUDIO_BITRATE_SYSTEM = 192_000;
@@ -47,6 +51,8 @@ type UseScreenRecorderReturn = {
 	togglePaused: () => void;
 	restartRecording: () => void;
 	cancelRecording: () => void;
+	addRecordingMarker: () => RecordingMarker | null;
+	recordingMarkers: RecordingMarker[];
 	microphoneEnabled: boolean;
 	setMicrophoneEnabled: (enabled: boolean) => void;
 	microphoneDeviceId: string | undefined;
@@ -55,14 +61,18 @@ type UseScreenRecorderReturn = {
 	setWebcamDeviceId: (deviceId: string | undefined) => void;
 	systemAudioEnabled: boolean;
 	setSystemAudioEnabled: (enabled: boolean) => void;
-	webcamEnabled: boolean;
-	setWebcamEnabled: (enabled: boolean) => Promise<boolean>;
 };
 
 type RecorderHandle = {
 	recorder: MediaRecorder;
 	recordedBlobPromise: Promise<Blob>;
 };
+
+interface UseScreenRecorderOptions {
+	beforeStartRecording?: () => Promise<boolean> | boolean;
+	activePlugins?: RecordingPluginId[];
+	sessionPresetId?: SessionPresetId;
+}
 
 function createRecorderHandle(stream: MediaStream, options: MediaRecorderOptions): RecorderHandle {
 	const recorder = new MediaRecorder(stream, options);
@@ -86,18 +96,24 @@ function createRecorderHandle(stream: MediaStream, options: MediaRecorderOptions
 	return { recorder, recordedBlobPromise };
 }
 
-export function useScreenRecorder(): UseScreenRecorderReturn {
+export function useScreenRecorder({
+	beforeStartRecording,
+	activePlugins = [],
+	sessionPresetId,
+}: UseScreenRecorderOptions = {}): UseScreenRecorderReturn {
 	const t = useScopedT("editor");
 	const [recording, setRecording] = useState(false);
 	const [paused, setPaused] = useState(false);
 	const [elapsedSeconds, setElapsedSeconds] = useState(0);
+	const [recordingMarkers, setRecordingMarkers] = useState<RecordingMarker[]>([]);
 	const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
 	const [microphoneDeviceId, setMicrophoneDeviceId] = useState<string | undefined>(undefined);
 	const [webcamDeviceId, setWebcamDeviceId] = useState<string | undefined>(undefined);
 	const [systemAudioEnabled, setSystemAudioEnabled] = useState(false);
-	const [webcamEnabled, setWebcamEnabledState] = useState(false);
 	const screenRecorder = useRef<RecorderHandle | null>(null);
 	const webcamRecorder = useRef<RecorderHandle | null>(null);
+	const micRecorder = useRef<RecorderHandle | null>(null);
+	const systemRecorder = useRef<RecorderHandle | null>(null);
 	const stream = useRef<MediaStream | null>(null);
 	const screenStream = useRef<MediaStream | null>(null);
 	const microphoneStream = useRef<MediaStream | null>(null);
@@ -110,6 +126,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	const allowAutoFinalize = useRef(false);
 	const discardRecordingId = useRef<number | null>(null);
 	const restarting = useRef(false);
+	const activeRecordingPluginsRef = useRef<RecordingPluginId[]>([]);
+	const recordingMarkersRef = useRef<RecordingMarker[]>([]);
 
 	const getRecordingDurationMs = useCallback(() => {
 		const segmentDuration =
@@ -127,6 +145,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		];
 
 		return preferred.find((type) => MediaRecorder.isTypeSupported(type)) ?? "video/webm";
+	};
+
+	const selectAudioMimeType = () => {
+		const preferred = ["audio/webm;codecs=opus", "audio/webm"];
+		return preferred.find((type) => MediaRecorder.isTypeSupported(type)) ?? "audio/webm";
 	};
 
 	const computeBitrate = (width: number, height: number) => {
@@ -170,36 +193,16 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 	}, []);
 
-	const setWebcamEnabled = useCallback(
-		async (enabled: boolean) => {
-			if (!enabled) {
-				setWebcamEnabledState(false);
-				return true;
-			}
-
-			const accessResult = await requestCameraAccess();
-			if (!accessResult.success) {
-				toast.error(t("recording.failedCameraAccess"));
-				return false;
-			}
-
-			if (!accessResult.granted) {
-				toast.error(t("recording.cameraBlocked"));
-				return false;
-			}
-
-			setWebcamEnabledState(true);
-			return true;
-		},
-		[t],
-	);
-
 	const finalizeRecording = useCallback(
 		(
 			activeScreenRecorder: RecorderHandle,
 			activeWebcamRecorder: RecorderHandle | null,
+			activeMicRecorder: RecorderHandle | null,
+			activeSystemRecorder: RecorderHandle | null,
 			duration: number,
 			activeRecordingId: number,
+			activePluginIds: RecordingPluginId[],
+			activeMarkers: RecordingMarker[],
 		) => {
 			if (finalizingRecordingId.current === activeRecordingId) {
 				return;
@@ -212,6 +215,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (activeWebcamRecorder && webcamRecorder.current === activeWebcamRecorder) {
 				webcamRecorder.current = null;
 			}
+			if (activeMicRecorder && micRecorder.current === activeMicRecorder) {
+				micRecorder.current = null;
+			}
+			if (activeSystemRecorder && systemRecorder.current === activeSystemRecorder) {
+				systemRecorder.current = null;
+			}
 
 			teardownMedia();
 			setRecording(false);
@@ -219,6 +228,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			setElapsedSeconds(0);
 			accumulatedDurationMs.current = 0;
 			segmentStartedAt.current = null;
+			activeRecordingPluginsRef.current = [];
+			recordingMarkersRef.current = [];
+			setRecordingMarkers([]);
 			window.electronAPI?.setRecordingState(false);
 
 			void (async () => {
@@ -233,15 +245,31 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 					const fixedScreenBlob = await fixWebmDuration(screenBlob, duration);
 					let fixedWebcamBlob: Blob | null = null;
+					let fixedMicBlob: Blob | null = null;
+					let fixedSystemBlob: Blob | null = null;
 					if (activeWebcamRecorder) {
 						const webcamBlob = await activeWebcamRecorder.recordedBlobPromise.catch(() => null);
 						if (webcamBlob && webcamBlob.size > 0) {
 							fixedWebcamBlob = await fixWebmDuration(webcamBlob, duration);
 						}
 					}
+					if (activeMicRecorder) {
+						const micBlob = await activeMicRecorder.recordedBlobPromise.catch(() => null);
+						if (micBlob && micBlob.size > 0) {
+							fixedMicBlob = await fixWebmDuration(micBlob, duration);
+						}
+					}
+					if (activeSystemRecorder) {
+						const systemBlob = await activeSystemRecorder.recordedBlobPromise.catch(() => null);
+						if (systemBlob && systemBlob.size > 0) {
+							fixedSystemBlob = await fixWebmDuration(systemBlob, duration);
+						}
+					}
 
 					const screenFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}${VIDEO_FILE_EXTENSION}`;
 					const webcamFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}${WEBCAM_FILE_SUFFIX}${VIDEO_FILE_EXTENSION}`;
+					const micFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}${MIC_FILE_SUFFIX}${VIDEO_FILE_EXTENSION}`;
+					const systemFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}${SYSTEM_FILE_SUFFIX}${VIDEO_FILE_EXTENSION}`;
 					const result = await window.electronAPI.storeRecordedSession({
 						screen: {
 							videoData: await fixedScreenBlob.arrayBuffer(),
@@ -253,7 +281,22 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 									fileName: webcamFileName,
 								}
 							: undefined,
+						mic: fixedMicBlob
+							? {
+									audioData: await fixedMicBlob.arrayBuffer(),
+									fileName: micFileName,
+								}
+							: undefined,
+						system: fixedSystemBlob
+							? {
+									audioData: await fixedSystemBlob.arrayBuffer(),
+									fileName: systemFileName,
+								}
+							: undefined,
 						createdAt: activeRecordingId,
+						plugins: activePluginIds,
+						presetId: sessionPresetId,
+						markers: activeMarkers,
 					});
 
 					if (!result.success) {
@@ -280,24 +323,36 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 			})();
 		},
-		[teardownMedia],
+		[sessionPresetId, teardownMedia],
 	);
 
-	const stopRecording = useRef(() => {
+	const stopRecording = useRef<() => void>(() => {
+		// Assigned on every render with the latest plugin state.
+	});
+
+	stopRecording.current = () => {
 		const activeScreenRecorder = screenRecorder.current;
 		if (!activeScreenRecorder) {
 			return;
 		}
 
 		const activeWebcamRecorder = webcamRecorder.current;
+		const activeMicRecorder = micRecorder.current;
+		const activeSystemRecorder = systemRecorder.current;
 		const duration = getRecordingDurationMs();
 		const activeRecordingId = recordingId.current;
+		const activePluginIds = activeRecordingPluginsRef.current;
+		const activeMarkers = recordingMarkersRef.current;
 
 		finalizeRecording(
 			activeScreenRecorder,
 			activeWebcamRecorder ?? null,
+			activeMicRecorder ?? null,
+			activeSystemRecorder ?? null,
 			duration,
 			activeRecordingId,
+			activePluginIds,
+			activeMarkers,
 		);
 
 		if (
@@ -322,7 +377,29 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 			}
 		}
-	});
+		if (
+			activeMicRecorder &&
+			(activeMicRecorder.recorder.state === "recording" ||
+				activeMicRecorder.recorder.state === "paused")
+		) {
+			try {
+				activeMicRecorder.recorder.stop();
+			} catch {
+				// Recorder may already be stopping.
+			}
+		}
+		if (
+			activeSystemRecorder &&
+			(activeSystemRecorder.recorder.state === "recording" ||
+				activeSystemRecorder.recorder.state === "paused")
+		) {
+			try {
+				activeSystemRecorder.recorder.stop();
+			} catch {
+				// Recorder may already be stopping.
+			}
+		}
+	};
 
 	useEffect(() => {
 		let cleanup: (() => void) | undefined;
@@ -359,14 +436,45 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					// Ignore recorder teardown errors during cleanup.
 				}
 			}
+			if (
+				micRecorder.current?.recorder.state === "recording" ||
+				micRecorder.current?.recorder.state === "paused"
+			) {
+				try {
+					micRecorder.current.recorder.stop();
+				} catch {
+					// Ignore recorder teardown errors during cleanup.
+				}
+			}
+			if (
+				systemRecorder.current?.recorder.state === "recording" ||
+				systemRecorder.current?.recorder.state === "paused"
+			) {
+				try {
+					systemRecorder.current.recorder.stop();
+				} catch {
+					// Ignore recorder teardown errors during cleanup.
+				}
+			}
 			screenRecorder.current = null;
 			webcamRecorder.current = null;
+			micRecorder.current = null;
+			systemRecorder.current = null;
 			teardownMedia();
 		};
 	}, [teardownMedia]);
 
 	const startRecording = async () => {
+		let recordingStateApplied = false;
+
 		try {
+			if (beforeStartRecording) {
+				const shouldContinue = await beforeStartRecording();
+				if (!shouldContinue) {
+					return;
+				}
+			}
+
 			const selectedSource = await window.electronAPI.getSelectedSource();
 			if (!selectedSource) {
 				alert(t("recording.selectSource"));
@@ -437,7 +545,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 			}
 
-			if (webcamEnabled) {
+			const requestedPluginIds = normalizeRecordingPluginIds(activePlugins);
+			const webcamPluginEnabled = requestedPluginIds.includes("webcam");
+
+			if (webcamPluginEnabled) {
 				try {
 					webcamStream.current = await navigator.mediaDevices.getUserMedia({
 						audio: false,
@@ -460,10 +571,14 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						webcamStream.current.getTracks().forEach((track) => track.stop());
 						webcamStream.current = null;
 					}
-					setWebcamEnabledState(false);
 					toast.error(t("recording.cameraDenied"));
 				}
 			}
+
+			const effectivePluginIds = requestedPluginIds.filter(
+				(pluginId) => pluginId !== "webcam" || Boolean(webcamStream.current),
+			);
+			activeRecordingPluginsRef.current = effectivePluginIds;
 
 			stream.current = new MediaStream();
 			const videoTrack = screenMediaStream.getVideoTracks()[0];
@@ -524,6 +639,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			);
 
 			const hasAudio = stream.current.getAudioTracks().length > 0;
+			const audioMimeType = selectAudioMimeType();
 			screenRecorder.current = createRecorderHandle(stream.current, {
 				mimeType,
 				videoBitsPerSecond,
@@ -546,17 +662,36 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				});
 			}
 
+			if (micAudioTrack) {
+				micRecorder.current = createRecorderHandle(new MediaStream([micAudioTrack]), {
+					mimeType: audioMimeType,
+					audioBitsPerSecond: AUDIO_BITRATE_VOICE,
+				});
+			}
+
+			if (systemAudioTrack) {
+				systemRecorder.current = createRecorderHandle(new MediaStream([systemAudioTrack]), {
+					mimeType: audioMimeType,
+					audioBitsPerSecond: AUDIO_BITRATE_SYSTEM,
+				});
+			}
+
 			recordingId.current = Date.now();
 			accumulatedDurationMs.current = 0;
 			segmentStartedAt.current = Date.now();
 			allowAutoFinalize.current = true;
+			recordingMarkersRef.current = [];
+			setRecordingMarkers([]);
 			setRecording(true);
 			setPaused(false);
 			setElapsedSeconds(0);
 			window.electronAPI?.setRecordingState(true);
+			recordingStateApplied = true;
 
 			const activeScreenRecorder = screenRecorder.current;
 			const activeWebcamRecorder = webcamRecorder.current;
+			const activeMicRecorder = micRecorder.current;
+			const activeSystemRecorder = systemRecorder.current;
 			const activeRecordingId = recordingId.current;
 			if (activeScreenRecorder) {
 				activeScreenRecorder.recorder.addEventListener(
@@ -568,8 +703,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						finalizeRecording(
 							activeScreenRecorder,
 							activeWebcamRecorder ?? null,
+							activeMicRecorder ?? null,
+							activeSystemRecorder ?? null,
 							Math.max(0, getRecordingDurationMs()),
 							activeRecordingId,
+							effectivePluginIds,
+							recordingMarkersRef.current,
 						);
 					},
 					{ once: true },
@@ -590,9 +729,35 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			segmentStartedAt.current = null;
 			screenRecorder.current = null;
 			webcamRecorder.current = null;
+			micRecorder.current = null;
+			systemRecorder.current = null;
 			teardownMedia();
+			activeRecordingPluginsRef.current = [];
+			recordingMarkersRef.current = [];
+			setRecordingMarkers([]);
+			if (recordingStateApplied) {
+				window.electronAPI?.setRecordingState(false);
+			}
 		}
 	};
+
+	const addRecordingMarker = useCallback((): RecordingMarker | null => {
+		const activeScreenRecorder = screenRecorder.current?.recorder;
+		if (!activeScreenRecorder || activeScreenRecorder.state === "inactive") {
+			return null;
+		}
+
+		const markerIndex = recordingMarkersRef.current.length + 1;
+		const nextMarker: RecordingMarker = {
+			id: `marker-${markerIndex}`,
+			timeMs: Math.max(0, Math.round(getRecordingDurationMs())),
+			label: `Marker ${markerIndex}`,
+		};
+
+		recordingMarkersRef.current = [...recordingMarkersRef.current, nextMarker];
+		setRecordingMarkers(recordingMarkersRef.current);
+		return nextMarker;
+	}, [getRecordingDurationMs]);
 
 	const togglePaused = () => {
 		const activeScreenRecorder = screenRecorder.current?.recorder;
@@ -601,12 +766,21 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 
 		const activeWebcamRecorder = webcamRecorder.current?.recorder;
+		const activeMicRecorder = micRecorder.current?.recorder;
+		const activeSystemRecorder = systemRecorder.current?.recorder;
+		const companionRecorders = [
+			activeWebcamRecorder,
+			activeMicRecorder,
+			activeSystemRecorder,
+		].filter((recorder): recorder is MediaRecorder => Boolean(recorder));
 
 		if (activeScreenRecorder.state === "paused") {
 			try {
 				activeScreenRecorder.resume();
-				if (activeWebcamRecorder?.state === "paused") {
-					activeWebcamRecorder.resume();
+				for (const recorder of companionRecorders) {
+					if (recorder.state === "paused") {
+						recorder.resume();
+					}
 				}
 				segmentStartedAt.current = Date.now();
 				setPaused(false);
@@ -625,8 +799,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			segmentStartedAt.current = null;
 			setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
 			activeScreenRecorder.pause();
-			if (activeWebcamRecorder?.state === "recording") {
-				activeWebcamRecorder.pause();
+			for (const recorder of companionRecorders) {
+				if (recorder.state === "recording") {
+					recorder.pause();
+				}
 			}
 			setPaused(true);
 		} catch (error) {
@@ -645,6 +821,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		if (!activeScreenRecorder || activeScreenRecorder.recorder.state === "inactive") return;
 
 		const activeWebcamRecorder = webcamRecorder.current;
+		const activeMicRecorder = micRecorder.current;
+		const activeSystemRecorder = systemRecorder.current;
 		const activeRecordingId = recordingId.current;
 
 		restarting.current = true;
@@ -664,6 +842,30 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			stopPromises.push(
 				new Promise<void>((resolve) => {
 					activeWebcamRecorder.recorder.addEventListener("stop", () => resolve(), {
+						once: true,
+					});
+				}),
+			);
+		}
+		if (
+			activeMicRecorder?.recorder.state === "recording" ||
+			activeMicRecorder?.recorder.state === "paused"
+		) {
+			stopPromises.push(
+				new Promise<void>((resolve) => {
+					activeMicRecorder.recorder.addEventListener("stop", () => resolve(), {
+						once: true,
+					});
+				}),
+			);
+		}
+		if (
+			activeSystemRecorder?.recorder.state === "recording" ||
+			activeSystemRecorder?.recorder.state === "paused"
+		) {
+			stopPromises.push(
+				new Promise<void>((resolve) => {
+					activeSystemRecorder.recorder.addEventListener("stop", () => resolve(), {
 						once: true,
 					});
 				}),
@@ -700,7 +902,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 	const cancelRecording = () => {
 		const activeScreenRecorder = screenRecorder.current;
-		if (!activeScreenRecorder || activeScreenRecorder.recorder.state !== "recording") return;
+		if (
+			!activeScreenRecorder ||
+			(activeScreenRecorder.recorder.state !== "recording" &&
+				activeScreenRecorder.recorder.state !== "paused")
+		) {
+			return;
+		}
 
 		const activeRecordingId = recordingId.current;
 		discardRecordingId.current = activeRecordingId;
@@ -717,6 +925,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		togglePaused,
 		restartRecording,
 		cancelRecording,
+		addRecordingMarker,
+		recordingMarkers,
 		microphoneEnabled,
 		setMicrophoneEnabled,
 		microphoneDeviceId,
@@ -725,7 +935,5 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		setWebcamDeviceId,
 		systemAudioEnabled,
 		setSystemAudioEnabled,
-		webcamEnabled,
-		setWebcamEnabled,
 	};
 }

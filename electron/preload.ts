@@ -106,8 +106,113 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	getPlatform: () => {
 		return ipcRenderer.invoke("get-platform");
 	},
+	getKeyseePluginStatus: (configuredPath?: string | null) => {
+		return ipcRenderer.invoke("get-keysee-plugin-status", configuredPath);
+	},
+	selectWhisperModelPath: () => {
+		return ipcRenderer.invoke("select-whisper-model-path");
+	},
+	selectWebcamBackgroundImage: () => {
+		return ipcRenderer.invoke("select-webcam-background-image");
+	},
+	selectWebcamBackgroundVideo: () => {
+		return ipcRenderer.invoke("select-webcam-background-video");
+	},
+	selectWebcamSegmentationModel: () => {
+		return ipcRenderer.invoke("select-webcam-segmentation-model");
+	},
+	scanVst3Plugins: () => {
+		return ipcRenderer.invoke("scan-vst3-plugins");
+	},
+	selectVst3Plugin: () => {
+		return ipcRenderer.invoke("select-vst3-plugin");
+	},
+	showVst3PluginEditor: (
+		pluginPath: string,
+		parameters: import("../src/components/video-editor/types").AudioPluginParameterState[],
+	) => {
+		return ipcRenderer.invoke("show-vst3-plugin-editor", pluginPath, parameters);
+	},
+	renderVst3AudioChain: (
+		inputPath: string,
+		plugins: import("../src/components/video-editor/types").AudioPluginInstance[],
+	) => {
+		return ipcRenderer.invoke("render-vst3-audio-chain", inputPath, plugins);
+	},
+	getBackgroundRemoverDiagnostics: () => {
+		return ipcRenderer.invoke("get-backgroundremover-diagnostics");
+	},
+	installBackgroundRemoverRuntime: () => {
+		return ipcRenderer.invoke("install-backgroundremover-runtime");
+	},
+	onBackgroundRemoverInstallProgress: (
+		callback: (progress: import("../src/lib/backgroundRemover").BackgroundRemoverInstallProgress) => void,
+	) => {
+		const listener = (
+			_: Electron.IpcRendererEvent,
+			progress: import("../src/lib/backgroundRemover").BackgroundRemoverInstallProgress,
+		) => callback(progress);
+		ipcRenderer.on("backgroundremover-install-progress", listener);
+		return () => ipcRenderer.removeListener("backgroundremover-install-progress", listener);
+	},
+	generateBackgroundRemoverWebcamCutout: (inputPath: string) => {
+		return ipcRenderer.invoke("generate-backgroundremover-webcam-cutout", inputPath);
+	},
+	transcribeWithLocalWhisper: (
+		mediaPath: string,
+		modelPath: string,
+		language?: string | null,
+	) => {
+		return ipcRenderer.invoke("transcribe-with-local-whisper", mediaPath, modelPath, language);
+	},
+	transcribeAudioWithLocalWhisper: (
+		audioData: ArrayBuffer,
+		modelPath: string,
+		language?: string | null,
+	) => {
+		return ipcRenderer.invoke(
+			"transcribe-audio-with-local-whisper",
+			audioData,
+			modelPath,
+			language,
+		);
+	},
+	selectKeyseeExecutable: () => {
+		return ipcRenderer.invoke("select-keysee-executable");
+	},
+	launchKeyseePlugin: (configuredPath?: string | null) => {
+		return ipcRenderer.invoke("launch-keysee-plugin", configuredPath);
+	},
 	revealInFolder: (filePath: string) => {
 		return ipcRenderer.invoke("reveal-in-folder", filePath);
+	},
+	getSocialPublishingState: () => {
+		return ipcRenderer.invoke("get-social-publishing-state");
+	},
+	saveSocialProviderConfig: (
+		providerId: import("../src/lib/socialPublishing").SocialProviderId,
+		config: import("../src/lib/socialPublishing").SocialProviderConfigRecord,
+	) => {
+		return ipcRenderer.invoke("save-social-provider-config", providerId, config);
+	},
+	connectSocialProvider: (
+		providerId: import("../src/lib/socialPublishing").SocialProviderId,
+	) => {
+		return ipcRenderer.invoke("connect-social-provider", providerId);
+	},
+	disconnectSocialProvider: (
+		providerId: import("../src/lib/socialPublishing").SocialProviderId,
+	) => {
+		return ipcRenderer.invoke("disconnect-social-provider", providerId);
+	},
+	selectSocialProviderAccount: (
+		providerId: import("../src/lib/socialPublishing").SocialProviderId,
+		accountId: string,
+	) => {
+		return ipcRenderer.invoke("select-social-provider-account", providerId, accountId);
+	},
+	publishSocialExport: (request: import("../src/lib/socialPublishing").SocialPublishRequest) => {
+		return ipcRenderer.invoke("publish-social-export", request);
 	},
 	getShortcuts: () => {
 		return ipcRenderer.invoke("get-shortcuts");

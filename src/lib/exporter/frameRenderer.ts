@@ -11,6 +11,10 @@ import { MotionBlurFilter } from "pixi-filters/motion-blur";
 import type {
 	AnnotationRegion,
 	CropRegion,
+	CursorTelemetryPoint,
+	SafeZonePreset,
+	ScreenFramingMode,
+	ScreenPosition,
 	SpeedRegion,
 	WebcamLayoutPreset,
 	ZoomDepth,
@@ -44,7 +48,38 @@ import {
 	type Size,
 	type StyledRenderRect,
 } from "@/lib/compositeLayout";
+import { resolveSafeZoneDefinition } from "@/lib/safeZones";
+import {
+	drawMouseSpotlight,
+	getMouseSpotlightRadius,
+	resolveMouseSpotlightPoint,
+} from "@/lib/mouseSpotlight";
+import {
+	isWebcamBackgroundBlurEnabled,
+	isWebcamBackgroundImageEnabled,
+	isWebcamBackgroundVideoEnabled,
+	isWebcamCutoutEnabled,
+	resolveMediaFileUrl,
+	resolveWebcamBackdropBlurStrength,
+	resolveWebcamSourceCrop,
+} from "@/lib/webcamBackground";
+import {
+	drawBlurredCanvasSourceRect,
+	drawCanvasImageCover,
+	drawCanvasSourceRect,
+} from "@/lib/webcamCanvas";
+import { WebcamCutoutRenderer } from "@/lib/webcamCutoutRenderer";
+import {
+	isWebcamNoiseReductionEnabled,
+	resolveWebcamNoiseReductionStrength,
+	WebcamDenoiseRenderer,
+} from "@/lib/webcamDenoise";
 import { drawCanvasClipPath } from "@/lib/webcamMaskShapes";
+import {
+	normalizeScreenPosition,
+	resolveScreenFramingTargetPosition,
+	smoothScreenFramingPosition,
+} from "@/lib/screenFraming";
 import { renderAnnotations } from "./annotationRenderer";
 import {
 	getLinearGradientPoints,
@@ -52,6 +87,7 @@ import {
 	parseCssGradient,
 	resolveLinearGradientAngle,
 } from "./gradientParser";
+import { isBackgroundDisabled } from "@/lib/background";
 
 interface FrameRenderConfig {
 	width: number;
@@ -61,21 +97,37 @@ interface FrameRenderConfig {
 	showShadow: boolean;
 	shadowIntensity: number;
 	showBlur: boolean;
+	mouseSpotlightEnabled?: boolean;
 	motionBlurAmount?: number;
 	borderRadius?: number;
 	padding?: number;
+	safeZonePreset?: SafeZonePreset;
 	cropRegion: CropRegion;
+	screenFramingMode?: ScreenFramingMode;
+	screenPosition?: ScreenPosition | null;
 	videoWidth: number;
 	videoHeight: number;
 	webcamSize?: Size | null;
 	webcamLayoutPreset?: WebcamLayoutPreset;
+	webcamBackgroundMode?: import("@/components/video-editor/types").WebcamBackgroundMode;
+	webcamBackgroundImagePath?: string | null;
+	webcamBackgroundVideoPath?: string | null;
+	webcamSegmentationModelPath?: string | null;
 	webcamMaskShape?: import("@/components/video-editor/types").WebcamMaskShape;
 	webcamPosition?: { cx: number; cy: number } | null;
+	webcamContentPosition?: import("@/components/video-editor/types").WebcamContentPosition;
+	webcamScale?: number;
+	webcamNoiseReduction?: number;
+	webcamCutoutThreshold?: number;
+	webcamCutoutFeather?: number;
+	webcamCutoutBlurStrength?: number;
+	webcamSegmentationQuality?: import("@/components/video-editor/types").WebcamSegmentationQuality;
+	webcamStackPosition?: import("@/components/video-editor/types").WebcamStackPosition;
 	annotationRegions?: AnnotationRegion[];
 	speedRegions?: SpeedRegion[];
 	previewWidth?: number;
 	previewHeight?: number;
-	cursorTelemetry?: import("@/components/video-editor/types").CursorTelemetryPoint[];
+	cursorTelemetry?: CursorTelemetryPoint[];
 }
 
 interface AnimationState {
@@ -94,6 +146,7 @@ interface LayoutCache {
 	baseScale: number;
 	baseOffset: { x: number; y: number };
 	maskRect: { x: number; y: number; width: number; height: number };
+	contentRect: { x: number; y: number; width: number; height: number };
 	webcamRect: StyledRenderRect | null;
 }
 
@@ -112,12 +165,21 @@ export class FrameRenderer {
 	private shadowCtx: CanvasRenderingContext2D | null = null;
 	private compositeCanvas: HTMLCanvasElement | null = null;
 	private compositeCtx: CanvasRenderingContext2D | null = null;
+	private webcamCutoutRenderer: WebcamCutoutRenderer | null = null;
+	private webcamCutoutCanvas: HTMLCanvasElement | null = null;
+	private webcamDenoiseRenderer: WebcamDenoiseRenderer | null = null;
+	private webcamDenoiseCanvas: HTMLCanvasElement | null = null;
+	private webcamBackgroundImage: HTMLImageElement | null = null;
+	private webcamBackgroundImagePromise: Promise<HTMLImageElement | null> | null = null;
+	private webcamBackgroundVideo: HTMLVideoElement | null = null;
+	private webcamBackgroundVideoPromise: Promise<HTMLVideoElement | null> | null = null;
 	private config: FrameRenderConfig;
 	private animationState: AnimationState;
 	private layoutCache: LayoutCache | null = null;
 	private currentVideoTime = 0;
 	private motionBlurState: MotionBlurState = createMotionBlurState();
 	private smoothedAutoFocus: { cx: number; cy: number } | null = null;
+	private smoothedScreenFramingPosition: ScreenPosition | null = null;
 	private prevAnimationTimeMs: number | null = null;
 	private prevTargetProgress = 0;
 
@@ -213,6 +275,10 @@ export class FrameRenderer {
 
 	private async setupBackground(): Promise<void> {
 		const wallpaper = this.config.wallpaper;
+		if (isBackgroundDisabled(wallpaper)) {
+			this.backgroundSprite = null;
+			return;
+		}
 
 		// Create background canvas for separate rendering (not affected by zoom)
 		const bgCanvas = document.createElement("canvas");
@@ -338,6 +404,7 @@ export class FrameRenderer {
 		videoFrame: VideoFrame,
 		timestamp: number,
 		webcamFrame?: VideoFrame | null,
+		webcamAiCutoutFrame?: VideoFrame | null,
 	): Promise<void> {
 		if (!this.app || !this.videoContainer || !this.cameraContainer) {
 			throw new Error("Renderer not initialized");
@@ -359,7 +426,7 @@ export class FrameRenderer {
 		}
 
 		// Apply layout
-		this.updateLayout(webcamFrame);
+		this.updateLayout(webcamFrame ?? webcamAiCutoutFrame ?? null);
 
 		const timeMs = this.currentVideoTime * 1000;
 		const TICKS_PER_FRAME = 1;
@@ -397,7 +464,7 @@ export class FrameRenderer {
 		this.app.renderer.render(this.app.stage);
 
 		// Composite with shadows to final output canvas
-		this.compositeWithShadows(webcamFrame);
+		await this.compositeWithShadows(webcamFrame, webcamAiCutoutFrame);
 
 		// Render annotations on top if present
 		if (
@@ -447,6 +514,8 @@ export class FrameRenderer {
 		const paddingScale = 1.0 - (effectivePadding / 100) * 0.4;
 		const viewportWidth = width * paddingScale;
 		const viewportHeight = height * paddingScale;
+		const safeAreaInsets =
+			height > width ? resolveSafeZoneDefinition(this.config.safeZonePreset)?.insets ?? null : null;
 		const compositeLayout = computeCompositeLayout({
 			canvasSize: { width, height },
 			maxContentSize: { width: viewportWidth, height: viewportHeight },
@@ -454,11 +523,39 @@ export class FrameRenderer {
 			webcamSize: webcamFrame ? this.config.webcamSize : null,
 			layoutPreset: this.config.webcamLayoutPreset,
 			webcamPosition: this.config.webcamPosition,
+			webcamScale: this.config.webcamScale,
+			webcamStackPosition: this.config.webcamStackPosition,
 			webcamMaskShape: this.config.webcamMaskShape,
+			screenFillMode: isBackgroundDisabled(this.config.wallpaper) ? "cover" : "contain",
+			safeAreaInsets,
 		});
 		if (!compositeLayout) return;
 
 		const screenRect = compositeLayout.screenRect;
+		const baseScreenPosition = normalizeScreenPosition(this.config.screenPosition);
+		const targetScreenPosition = resolveScreenFramingTargetPosition({
+			mode: this.config.screenFramingMode,
+			screenPosition: baseScreenPosition,
+			cursorTelemetry: this.config.cursorTelemetry,
+			timeMs: this.currentVideoTime * 1000,
+			cropRegion: this.config.cropRegion,
+		});
+		const screenPosition =
+			this.config.screenFramingMode === "cursor-follow"
+				? (() => {
+						const previousPosition =
+							this.smoothedScreenFramingPosition ?? baseScreenPosition;
+						const nextPosition = smoothScreenFramingPosition(
+							targetScreenPosition,
+							previousPosition,
+						);
+						this.smoothedScreenFramingPosition = nextPosition;
+						return nextPosition;
+					})()
+				: (() => {
+						this.smoothedScreenFramingPosition = null;
+						return baseScreenPosition;
+					})();
 
 		// Cover mode: scale to fill the rect (may crop), otherwise fit-to-width
 		let scale: number;
@@ -478,8 +575,14 @@ export class FrameRenderer {
 		// Center the cropped region within the screenRect
 		const croppedDisplayWidth = croppedVideoWidth * scale;
 		const croppedDisplayHeight = croppedVideoHeight * scale;
-		const coverOffsetX = (screenRect.width - croppedDisplayWidth) / 2;
-		const coverOffsetY = (screenRect.height - croppedDisplayHeight) / 2;
+		const anchorX = compositeLayout.screenCover
+			? Math.min(1, Math.max(0, screenPosition.cx))
+			: 0.5;
+		const anchorY = compositeLayout.screenCover
+			? Math.min(1, Math.max(0, screenPosition.cy))
+			: 0.5;
+		const coverOffsetX = (screenRect.width - croppedDisplayWidth) * anchorX;
+		const coverOffsetY = (screenRect.height - croppedDisplayHeight) * anchorY;
 
 		const cropPixelX = cropStartX * videoWidth * scale;
 		const cropPixelY = cropStartY * videoHeight * scale;
@@ -507,6 +610,12 @@ export class FrameRenderer {
 			baseScale: scale,
 			baseOffset: { x: compositeLayout.screenRect.x, y: compositeLayout.screenRect.y },
 			maskRect: compositeLayout.screenRect,
+			contentRect: {
+				x: screenRect.x + coverOffsetX,
+				y: screenRect.y + coverOffsetY,
+				width: croppedDisplayWidth,
+				height: croppedDisplayHeight,
+			},
 			webcamRect: compositeLayout.webcamRect,
 		};
 	}
@@ -675,7 +784,10 @@ export class FrameRenderer {
 		);
 	}
 
-	private compositeWithShadows(webcamFrame?: VideoFrame | null): void {
+	private async compositeWithShadows(
+		webcamFrame?: VideoFrame | null,
+		webcamAiCutoutFrame?: VideoFrame | null,
+	): Promise<void> {
 		if (!this.compositeCanvas || !this.compositeCtx || !this.app) return;
 
 		const videoCanvas = this.app.canvas as HTMLCanvasElement;
@@ -698,8 +810,6 @@ export class FrameRenderer {
 			} else {
 				ctx.drawImage(bgCanvas, 0, 0, w, h);
 			}
-		} else {
-			console.warn("[FrameRenderer] No background sprite found during compositing!");
 		}
 
 		// Draw video layer with shadows on top of background
@@ -731,8 +841,29 @@ export class FrameRenderer {
 			ctx.drawImage(videoCanvas, 0, 0, w, h);
 		}
 
+		if (this.config.mouseSpotlightEnabled && this.layoutCache && this.config.cursorTelemetry?.length) {
+			const point = resolveMouseSpotlightPoint(
+				this.config.cursorTelemetry,
+				this.currentVideoTime * 1000,
+				this.layoutCache.maskRect,
+				{
+					scale: this.animationState.appliedScale,
+					x: this.animationState.x,
+					y: this.animationState.y,
+				},
+				this.config.cropRegion,
+				this.layoutCache.contentRect,
+			);
+
+			if (point) {
+				drawMouseSpotlight(ctx, w, h, point, getMouseSpotlightRadius(w, h));
+			}
+		}
+
 		const webcamRect = this.layoutCache?.webcamRect ?? null;
-		if (webcamFrame && webcamRect) {
+		const webcamForegroundFrame = webcamAiCutoutFrame ?? webcamFrame;
+		const webcamBackdropFrame = webcamFrame ?? webcamAiCutoutFrame;
+		if (webcamForegroundFrame && webcamRect) {
 			const preset = getWebcamLayoutPresetDefinition(this.config.webcamLayoutPreset);
 			const shape = webcamRect.maskShape ?? this.config.webcamMaskShape ?? "rectangle";
 			ctx.save();
@@ -754,13 +885,180 @@ export class FrameRenderer {
 			ctx.fillStyle = "#000000";
 			ctx.fill();
 			ctx.clip();
-			ctx.drawImage(
-				webcamFrame as unknown as CanvasImageSource,
-				webcamRect.x,
-				webcamRect.y,
-				webcamRect.width,
-				webcamRect.height,
+			const sourceCrop = resolveWebcamSourceCrop({
+				sourceWidth: webcamForegroundFrame.displayWidth,
+				sourceHeight: webcamForegroundFrame.displayHeight,
+				targetWidth: webcamRect.width,
+				targetHeight: webcamRect.height,
+				layoutPreset: this.config.webcamLayoutPreset,
+				webcamScale: this.config.webcamScale,
+				contentPosition: this.config.webcamContentPosition,
+			});
+			const webcamNoiseReductionEnabled = isWebcamNoiseReductionEnabled(
+				this.config.webcamNoiseReduction,
+			) && !webcamAiCutoutFrame;
+			const webcamNoiseReductionStrength = resolveWebcamNoiseReductionStrength(
+				this.config.webcamNoiseReduction,
 			);
+			let processedWebcamSource = webcamForegroundFrame as unknown as CanvasImageSource;
+			let processedSourceCrop:
+				| {
+						x: number;
+						y: number;
+						width: number;
+						height: number;
+				  }
+				| undefined = sourceCrop;
+			if (webcamNoiseReductionEnabled) {
+				const webcamDenoiseCanvas =
+					this.webcamDenoiseCanvas ?? (this.webcamDenoiseCanvas = document.createElement("canvas"));
+				webcamDenoiseCanvas.width = Math.max(1, Math.round(webcamRect.width));
+				webcamDenoiseCanvas.height = Math.max(1, Math.round(webcamRect.height));
+
+				const webcamDenoiseRenderer =
+					this.webcamDenoiseRenderer ??
+					(this.webcamDenoiseRenderer = new WebcamDenoiseRenderer());
+				await webcamDenoiseRenderer.render({
+					source: webcamForegroundFrame as unknown as CanvasImageSource,
+					targetCanvas: webcamDenoiseCanvas,
+					timestampMs: Math.max(0, Math.round(this.currentVideoTime * 1000)),
+					sourceCrop,
+					noiseReduction: webcamNoiseReductionStrength * 100,
+				});
+				processedWebcamSource = webcamDenoiseCanvas;
+				processedSourceCrop = undefined;
+			}
+
+			if (isWebcamCutoutEnabled(this.config.webcamBackgroundMode)) {
+				if (webcamAiCutoutFrame) {
+					if (isWebcamBackgroundBlurEnabled(this.config.webcamBackgroundMode)) {
+						drawBlurredCanvasSourceRect({
+							ctx,
+							source: webcamBackdropFrame as unknown as CanvasImageSource,
+							sourceCrop,
+							x: webcamRect.x,
+							y: webcamRect.y,
+							width: webcamRect.width,
+							height: webcamRect.height,
+							blurPx: resolveWebcamBackdropBlurStrength(
+								this.config.webcamCutoutBlurStrength ?? 0,
+							),
+						});
+					}
+					if (isWebcamBackgroundImageEnabled(this.config.webcamBackgroundMode)) {
+						drawCanvasImageCover({
+							ctx,
+							image: await this.getWebcamBackgroundImage(),
+							x: webcamRect.x,
+							y: webcamRect.y,
+							width: webcamRect.width,
+							height: webcamRect.height,
+						});
+					}
+					if (isWebcamBackgroundVideoEnabled(this.config.webcamBackgroundMode)) {
+						const backgroundVideo = await this.getWebcamBackgroundVideo();
+						await this.syncWebcamBackgroundVideo(backgroundVideo);
+						drawCanvasImageCover({
+							ctx,
+							image: backgroundVideo,
+							x: webcamRect.x,
+							y: webcamRect.y,
+							width: webcamRect.width,
+							height: webcamRect.height,
+						});
+					}
+
+					drawCanvasSourceRect({
+						ctx,
+						source: processedWebcamSource,
+						sourceCrop: processedSourceCrop,
+						x: webcamRect.x,
+						y: webcamRect.y,
+						width: webcamRect.width,
+						height: webcamRect.height,
+					});
+					ctx.restore();
+					return;
+				}
+
+				const webcamCutoutCanvas =
+					this.webcamCutoutCanvas ?? (this.webcamCutoutCanvas = document.createElement("canvas"));
+				webcamCutoutCanvas.width = Math.max(1, Math.round(webcamRect.width));
+				webcamCutoutCanvas.height = Math.max(1, Math.round(webcamRect.height));
+
+				const webcamCutoutRenderer =
+					this.webcamCutoutRenderer ?? (this.webcamCutoutRenderer = new WebcamCutoutRenderer());
+
+				await webcamCutoutRenderer.render({
+					source: processedWebcamSource,
+					targetCanvas: webcamCutoutCanvas,
+					timestampMs: Math.max(0, Math.round(this.currentVideoTime * 1000)),
+					// Export often duplicates source frames while converting VFR->CFR.
+					// Reuse the matte when the underlying webcam frame timestamp is unchanged.
+					cacheIdentity: webcamForegroundFrame.timestamp,
+					segmentationModelPath: this.config.webcamSegmentationModelPath,
+					sourceCrop: processedSourceCrop,
+					threshold: this.config.webcamCutoutThreshold,
+					feather: this.config.webcamCutoutFeather,
+					blurStrength: this.config.webcamCutoutBlurStrength,
+					segmentationQuality: this.config.webcamSegmentationQuality,
+				});
+
+				if (isWebcamBackgroundBlurEnabled(this.config.webcamBackgroundMode)) {
+					drawBlurredCanvasSourceRect({
+						ctx,
+						source: processedWebcamSource,
+						sourceCrop: processedSourceCrop,
+						x: webcamRect.x,
+						y: webcamRect.y,
+						width: webcamRect.width,
+						height: webcamRect.height,
+						blurPx: resolveWebcamBackdropBlurStrength(
+							this.config.webcamCutoutBlurStrength ?? 0,
+						),
+					});
+				}
+				if (isWebcamBackgroundImageEnabled(this.config.webcamBackgroundMode)) {
+					drawCanvasImageCover({
+						ctx,
+						image: await this.getWebcamBackgroundImage(),
+						x: webcamRect.x,
+						y: webcamRect.y,
+						width: webcamRect.width,
+						height: webcamRect.height,
+					});
+				}
+				if (isWebcamBackgroundVideoEnabled(this.config.webcamBackgroundMode)) {
+					const backgroundVideo = await this.getWebcamBackgroundVideo();
+					await this.syncWebcamBackgroundVideo(backgroundVideo);
+					drawCanvasImageCover({
+						ctx,
+						image: backgroundVideo,
+						x: webcamRect.x,
+						y: webcamRect.y,
+						width: webcamRect.width,
+						height: webcamRect.height,
+					});
+				}
+
+				ctx.drawImage(
+					webcamCutoutCanvas,
+					webcamRect.x,
+					webcamRect.y,
+					webcamRect.width,
+					webcamRect.height,
+				);
+			} else {
+				drawCanvasSourceRect({
+					ctx,
+					source: processedWebcamSource,
+					sourceCrop: processedSourceCrop,
+					x: webcamRect.x,
+					y: webcamRect.y,
+					width: webcamRect.width,
+					height: webcamRect.height,
+				});
+			}
 			ctx.restore();
 		}
 	}
@@ -795,5 +1093,109 @@ export class FrameRenderer {
 		this.shadowCtx = null;
 		this.compositeCanvas = null;
 		this.compositeCtx = null;
+		this.webcamCutoutRenderer?.dispose();
+		this.webcamCutoutRenderer = null;
+		this.webcamCutoutCanvas = null;
+		this.webcamDenoiseRenderer?.dispose();
+		this.webcamDenoiseRenderer = null;
+		this.webcamDenoiseCanvas = null;
+		this.webcamBackgroundImage = null;
+		this.webcamBackgroundImagePromise = null;
+		if (this.webcamBackgroundVideo) {
+			this.webcamBackgroundVideo.pause();
+			this.webcamBackgroundVideo.removeAttribute("src");
+			this.webcamBackgroundVideo.load();
+		}
+		this.webcamBackgroundVideo = null;
+		this.webcamBackgroundVideoPromise = null;
+	}
+
+	private async getWebcamBackgroundImage(): Promise<HTMLImageElement | null> {
+		if (this.webcamBackgroundImage) {
+			return this.webcamBackgroundImage;
+		}
+
+		if (!this.webcamBackgroundImagePromise) {
+			const imageUrl = resolveMediaFileUrl(this.config.webcamBackgroundImagePath);
+			if (!imageUrl) {
+				return null;
+			}
+
+			this.webcamBackgroundImagePromise = new Promise<HTMLImageElement | null>((resolve) => {
+				const image = new Image();
+				image.onload = () => {
+					this.webcamBackgroundImage = image;
+					resolve(image);
+				};
+				image.onerror = () => {
+					console.warn("[FrameRenderer] Failed to load webcam background image:", imageUrl);
+					resolve(null);
+				};
+				image.src = imageUrl;
+			});
+		}
+
+		return this.webcamBackgroundImagePromise;
+	}
+
+	private async getWebcamBackgroundVideo(): Promise<HTMLVideoElement | null> {
+		if (this.webcamBackgroundVideo) {
+			return this.webcamBackgroundVideo;
+		}
+
+		if (!this.webcamBackgroundVideoPromise) {
+			const videoUrl = resolveMediaFileUrl(this.config.webcamBackgroundVideoPath);
+			if (!videoUrl) {
+				return null;
+			}
+
+			this.webcamBackgroundVideoPromise = new Promise<HTMLVideoElement | null>((resolve) => {
+				const video = document.createElement("video");
+				video.muted = true;
+				video.playsInline = true;
+				video.preload = "auto";
+				video.onloadeddata = () => {
+					this.webcamBackgroundVideo = video;
+					resolve(video);
+				};
+				video.onerror = () => {
+					console.warn("[FrameRenderer] Failed to load webcam background video:", videoUrl);
+					resolve(null);
+				};
+				video.src = videoUrl;
+				video.load();
+			});
+		}
+
+		return this.webcamBackgroundVideoPromise;
+	}
+
+	private async syncWebcamBackgroundVideo(video: HTMLVideoElement | null): Promise<void> {
+		if (!video) {
+			return;
+		}
+
+		const targetTime = Math.max(0, this.currentVideoTime);
+		if (Math.abs(video.currentTime - targetTime) <= 1 / 60 && video.readyState >= 2) {
+			return;
+		}
+
+		await new Promise<void>((resolve) => {
+			let settled = false;
+			const finalize = () => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				video.removeEventListener("seeked", handleSeeked);
+				video.removeEventListener("loadeddata", handleSeeked);
+				resolve();
+			};
+			const handleSeeked = () => finalize();
+			video.addEventListener("seeked", handleSeeked, { once: true });
+			video.addEventListener("loadeddata", handleSeeked, { once: true });
+			video.currentTime = targetTime;
+			window.setTimeout(finalize, 250);
+		});
 	}
 }

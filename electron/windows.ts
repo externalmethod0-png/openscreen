@@ -13,7 +13,7 @@ let hudOverlayWindow: BrowserWindow | null = null;
 
 ipcMain.on("hud-overlay-hide", () => {
 	if (hudOverlayWindow && !hudOverlayWindow.isDestroyed()) {
-		hudOverlayWindow.minimize();
+		hudOverlayWindow.hide();
 	}
 });
 
@@ -21,7 +21,14 @@ export function createHudOverlayWindow(): BrowserWindow {
 	const primaryDisplay = screen.getPrimaryDisplay();
 	const { workArea } = primaryDisplay;
 
-	const windowWidth = 600;
+	const minHudWidth = 760;
+	const maxHudWidth = 1040;
+	const horizontalMargin = 32;
+	const availableWidth = Math.max(640, workArea.width - horizontalMargin);
+	const windowWidth = Math.min(
+		Math.max(Math.round(workArea.width * 0.72), minHudWidth),
+		Math.min(maxHudWidth, availableWidth),
+	);
 	const windowHeight = 160;
 
 	const x = Math.floor(workArea.x + (workArea.width - windowWidth) / 2);
@@ -30,14 +37,15 @@ export function createHudOverlayWindow(): BrowserWindow {
 	const win = new BrowserWindow({
 		width: windowWidth,
 		height: windowHeight,
-		minWidth: 600,
-		maxWidth: 600,
+		minWidth: windowWidth,
+		maxWidth: windowWidth,
 		minHeight: 160,
 		maxHeight: 160,
 		x: x,
 		y: y,
 		frame: false,
 		transparent: true,
+		backgroundColor: "#00000000",
 		resizable: false,
 		alwaysOnTop: true,
 		skipTaskbar: true,
@@ -50,6 +58,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 			backgroundThrottling: false,
 		},
 	});
+	win.setContentProtection(true);
 
 	win.webContents.on("did-finish-load", () => {
 		win?.webContents.send("main-process-message", new Date().toLocaleString());

@@ -20,21 +20,64 @@ import {
 } from "react";
 import { getAssetPath } from "@/lib/assetPath";
 import {
+	calculateRmsLevel,
+	resolveAutomationGain,
+	resolveDuckTargetGain,
+	smoothTowardsTarget,
+} from "@/lib/audioMixing";
+import { isBackgroundDisabled, NO_BACKGROUND_WALLPAPER } from "@/lib/background";
+import {
 	getWebcamLayoutCssBoxShadow,
 	type Size,
 	type StyledRenderRect,
 	type WebcamLayoutPreset,
 } from "@/lib/compositeLayout";
+import {
+	getMouseSpotlightBackground,
+	getMouseSpotlightRadius,
+	resolveMouseSpotlightPoint,
+} from "@/lib/mouseSpotlight";
+import {
+	normalizeScreenPosition,
+	resolveScreenFramingTargetPosition,
+	smoothScreenFramingPosition,
+} from "@/lib/screenFraming";
+import { resolveSafeZoneDefinition } from "@/lib/safeZones";
+import {
+	isWebcamBackgroundBlurEnabled,
+	isWebcamBackgroundImageEnabled,
+	isWebcamBackgroundVideoEnabled,
+	isWebcamCutoutEnabled,
+	resolveMediaFileUrl,
+	resolveWebcamBackdropBlurStrength,
+	resolveWebcamSourceCrop,
+} from "@/lib/webcamBackground";
+import {
+	drawBlurredCanvasSourceRect,
+	drawCanvasImageCover,
+	drawCanvasSourceRect,
+} from "@/lib/webcamCanvas";
+import { WebcamCutoutRenderer } from "@/lib/webcamCutoutRenderer";
+import {
+	isWebcamNoiseReductionEnabled,
+	resolveWebcamNoiseReductionStrength,
+	WebcamDenoiseRenderer,
+} from "@/lib/webcamDenoise";
 import { getCssClipPath } from "@/lib/webcamMaskShapes";
 import {
 	type AspectRatio,
 	formatAspectRatioForCSS,
 	getNativeAspectRatioValue,
+	isPortraitAspectRatio,
 } from "@/utils/aspectRatioUtils";
 import { AnnotationOverlay } from "./AnnotationOverlay";
 import {
 	type AnnotationRegion,
+	type AudioDuckingSettings,
+	type AudioTrackMixSettings,
 	type SpeedRegion,
+	type ScreenFramingMode,
+	type ScreenPosition,
 	type TrimRegion,
 	ZOOM_DEPTH_SCALES,
 	type ZoomDepth,
@@ -67,11 +110,33 @@ import {
 interface VideoPlaybackProps {
 	videoPath: string;
 	webcamVideoPath?: string;
+	webcamCutoutBackend?: import("./types").WebcamCutoutBackend;
+	webcamAiCutoutVideoPath?: string;
+	micAudioPath?: string;
+	systemAudioPath?: string;
 	webcamLayoutPreset: WebcamLayoutPreset;
+	webcamBackgroundMode?: import("./types").WebcamBackgroundMode;
+	webcamBackgroundImagePath?: string | null;
+	webcamBackgroundVideoPath?: string | null;
+	webcamSegmentationModelPath?: string | null;
 	webcamMaskShape?: import("./types").WebcamMaskShape;
 	webcamPosition?: { cx: number; cy: number } | null;
+	webcamContentPosition?: import("./types").WebcamContentPosition;
+	webcamScale?: number;
+	webcamNoiseReduction?: number;
+	webcamCutoutThreshold?: number;
+	webcamCutoutFeather?: number;
+	webcamCutoutBlurStrength?: number;
+	webcamSegmentationQuality?: import("./types").WebcamSegmentationQuality;
+	webcamStackPosition?: import("./types").WebcamStackPosition;
+	screenFramingMode?: ScreenFramingMode;
+	screenPosition?: ScreenPosition | null;
+	safeZonePreset?: import("./types").SafeZonePreset;
 	onWebcamPositionChange?: (position: { cx: number; cy: number }) => void;
 	onWebcamPositionDragEnd?: () => void;
+	onScreenFramingModeChange?: (mode: ScreenFramingMode) => void;
+	onScreenPositionChange?: (position: ScreenPosition) => void;
+	onScreenPositionDragEnd?: () => void;
 	onDurationChange: (duration: number) => void;
 	onTimeUpdate: (time: number) => void;
 	currentTime: number;
@@ -87,6 +152,7 @@ interface VideoPlaybackProps {
 	showShadow?: boolean;
 	shadowIntensity?: number;
 	showBlur?: boolean;
+	mouseSpotlightEnabled?: boolean;
 	motionBlurAmount?: number;
 	borderRadius?: number;
 	padding?: number;
@@ -100,10 +166,14 @@ interface VideoPlaybackProps {
 	onAnnotationPositionChange?: (id: string, position: { x: number; y: number }) => void;
 	onAnnotationSizeChange?: (id: string, size: { width: number; height: number }) => void;
 	cursorTelemetry?: import("./types").CursorTelemetryPoint[];
+	micAudioMix?: AudioTrackMixSettings;
+	systemAudioMix?: AudioTrackMixSettings;
+	audioDucking?: AudioDuckingSettings;
 }
 
 export interface VideoPlaybackRef {
 	video: HTMLVideoElement | null;
+	webcamVideo: HTMLVideoElement | null;
 	app: Application | null;
 	videoSprite: Sprite | null;
 	videoContainer: Container | null;
@@ -117,11 +187,33 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		{
 			videoPath,
 			webcamVideoPath,
+			webcamCutoutBackend = "mediapipe",
+			webcamAiCutoutVideoPath,
+			micAudioPath,
+			systemAudioPath,
 			webcamLayoutPreset,
+			webcamBackgroundMode = "original",
+			webcamBackgroundImagePath = null,
+			webcamBackgroundVideoPath = null,
+			webcamSegmentationModelPath = null,
 			webcamMaskShape,
 			webcamPosition,
+			webcamContentPosition = { cx: 0.5, cy: 0.5 },
+			webcamScale = 1,
+			webcamNoiseReduction = 0,
+			webcamCutoutThreshold = 0.55,
+			webcamCutoutFeather = 0.18,
+			webcamCutoutBlurStrength = 0,
+			webcamSegmentationQuality = "balanced",
+			webcamStackPosition = "bottom",
+			screenFramingMode = "manual",
+			screenPosition,
+			safeZonePreset = "off",
 			onWebcamPositionChange,
 			onWebcamPositionDragEnd,
+			onScreenFramingModeChange,
+			onScreenPositionChange,
+			onScreenPositionDragEnd,
 			onDurationChange,
 			onTimeUpdate,
 			currentTime,
@@ -137,6 +229,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			showShadow,
 			shadowIntensity = 0,
 			showBlur,
+			mouseSpotlightEnabled = false,
 			motionBlurAmount = 0,
 			borderRadius = 0,
 			padding = 50,
@@ -150,11 +243,35 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			onAnnotationPositionChange,
 			onAnnotationSizeChange,
 			cursorTelemetry = [],
+			micAudioMix = {
+				enabled: true,
+				baseGain: 1,
+				automationPoints: [],
+				pluginChain: { enabled: true, plugins: [] },
+			},
+			systemAudioMix = {
+				enabled: true,
+				baseGain: 1,
+				automationPoints: [],
+				pluginChain: { enabled: true, plugins: [] },
+			},
+			audioDucking = {
+				enabled: false,
+				amount: 0.6,
+				threshold: 0.035,
+				attackMs: 90,
+				releaseMs: 260,
+			},
 		},
 		ref,
 	) => {
 		const videoRef = useRef<HTMLVideoElement | null>(null);
 		const webcamVideoRef = useRef<HTMLVideoElement | null>(null);
+		const webcamOriginalVideoRef = useRef<HTMLVideoElement | null>(null);
+		const webcamBackgroundVideoRef = useRef<HTMLVideoElement | null>(null);
+		const micAudioRef = useRef<HTMLAudioElement | null>(null);
+		const systemAudioRef = useRef<HTMLAudioElement | null>(null);
+		const webcamCanvasRef = useRef<HTMLCanvasElement | null>(null);
 		const containerRef = useRef<HTMLDivElement | null>(null);
 		const appRef = useRef<Application | null>(null);
 		const videoSpriteRef = useRef<Sprite | null>(null);
@@ -163,6 +280,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		const timeUpdateAnimationRef = useRef<number | null>(null);
 		const [pixiReady, setPixiReady] = useState(false);
 		const [videoReady, setVideoReady] = useState(false);
+		const spotlightRef = useRef<HTMLDivElement | null>(null);
 		const overlayRef = useRef<HTMLDivElement | null>(null);
 		const focusIndicatorRef = useRef<HTMLDivElement | null>(null);
 		const [webcamLayout, setWebcamLayout] = useState<StyledRenderRect | null>(null);
@@ -170,6 +288,12 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		const currentTimeRef = useRef(0);
 		const zoomRegionsRef = useRef<ZoomRegion[]>([]);
 		const cursorTelemetryRef = useRef<import("./types").CursorTelemetryPoint[]>([]);
+		const screenPositionRef = useRef<ScreenPosition>(normalizeScreenPosition(screenPosition));
+		const screenFramingModeRef = useRef<ScreenFramingMode>(screenFramingMode);
+		const effectiveScreenPositionRef = useRef<ScreenPosition>(
+			normalizeScreenPosition(screenPosition),
+		);
+		const screenFollowPositionRef = useRef<ScreenPosition | null>(null);
 		const selectedZoomIdRef = useRef<string | null>(null);
 		const animationStateRef = useRef({
 			scale: 1,
@@ -184,7 +308,9 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		const motionBlurFilterRef = useRef<MotionBlurFilter | null>(null);
 		const isDraggingFocusRef = useRef(false);
 		const isDraggingWebcamRef = useRef(false);
+		const isDraggingScreenRef = useRef(false);
 		const webcamDragOffsetRef = useRef({ dx: 0, dy: 0 });
+		const screenPanDragRef = useRef({ startClientX: 0, startCx: 0.5, startCy: 0.5, overflowX: 0 });
 		const stageSizeRef = useRef({ width: 0, height: 0 });
 		const videoSizeRef = useRef({ width: 0, height: 0 });
 		const baseScaleRef = useRef(1);
@@ -204,8 +330,32 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		const onTimeUpdateRef = useRef(onTimeUpdate);
 		const onPlayStateChangeRef = useRef(onPlayStateChange);
 		const videoReadyRafRef = useRef<number | null>(null);
+		const audioContextRef = useRef<AudioContext | null>(null);
+		const micGainNodeRef = useRef<GainNode | null>(null);
+		const systemGainNodeRef = useRef<GainNode | null>(null);
+		const micAnalyserRef = useRef<AnalyserNode | null>(null);
+		const duckingGainRef = useRef(1);
+		const lastAudioMixUpdateRef = useRef<number | null>(null);
+		const audioMixAnimationRef = useRef<number | null>(null);
+		const webcamCutoutRendererRef = useRef<WebcamCutoutRenderer | null>(null);
+		const webcamDenoiseRendererRef = useRef<WebcamDenoiseRenderer | null>(null);
+		const webcamDenoiseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+		const webcamCutoutCompositeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+		const webcamBackgroundImageRef = useRef<HTMLImageElement | null>(null);
+		const webcamCutoutAnimationRef = useRef<number | null>(null);
+		const webcamCutoutRenderPendingRef = useRef(false);
+		const webcamCutoutRenderInFlightRef = useRef(false);
+		const renderWebcamCutoutRef = useRef<(() => Promise<void>) | null>(null);
 		const smoothedAutoFocusRef = useRef<ZoomFocus | null>(null);
 		const prevTargetProgressRef = useRef(0);
+		const contentRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(
+			null,
+		);
+		const [screenPanLayout, setScreenPanLayout] = useState<{
+			rect: { x: number; y: number; width: number; height: number };
+			overflowX: number;
+			overflowY: number;
+		} | null>(null);
 
 		const clampFocusToStage = useCallback((focus: ZoomFocus, depth: ZoomDepth) => {
 			return clampFocusToStageUtil(focus, depth, stageSizeRef.current);
@@ -240,6 +390,89 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			[],
 		);
 
+		const updateMouseSpotlight = useCallback(
+			(transformOverride?: { scale: number; x: number; y: number }) => {
+				const spotlightEl = spotlightRef.current;
+				if (!spotlightEl) {
+					return;
+				}
+
+				if (!mouseSpotlightEnabled || cursorTelemetryRef.current.length === 0) {
+					spotlightEl.style.display = "none";
+					spotlightEl.style.background = "";
+					return;
+				}
+
+				const stageWidth = spotlightEl.clientWidth;
+				const stageHeight = spotlightEl.clientHeight;
+				if (!stageWidth || !stageHeight) {
+					spotlightEl.style.display = "none";
+					spotlightEl.style.background = "";
+					return;
+				}
+
+				const point = resolveMouseSpotlightPoint(
+					cursorTelemetryRef.current,
+					currentTimeRef.current,
+					baseMaskRef.current,
+					transformOverride ?? {
+						scale: animationStateRef.current.appliedScale,
+						x: animationStateRef.current.x,
+						y: animationStateRef.current.y,
+					},
+					cropRegion,
+					contentRectRef.current,
+				);
+
+				if (!point) {
+					spotlightEl.style.display = "none";
+					spotlightEl.style.background = "";
+					return;
+				}
+
+				spotlightEl.style.display = "block";
+				spotlightEl.style.background = getMouseSpotlightBackground(
+					point,
+					getMouseSpotlightRadius(stageWidth, stageHeight),
+				);
+			},
+			[cropRegion, mouseSpotlightEnabled],
+		);
+
+		const resolveEffectiveScreenPosition = useCallback(
+			(timeMs: number, applySmoothing: boolean): ScreenPosition => {
+				const basePosition = normalizeScreenPosition(screenPositionRef.current);
+
+				if (screenFramingModeRef.current !== "cursor-follow") {
+					screenFollowPositionRef.current = null;
+					effectiveScreenPositionRef.current = basePosition;
+					return basePosition;
+				}
+
+				const targetPosition = resolveScreenFramingTargetPosition({
+					mode: screenFramingModeRef.current,
+					screenPosition: basePosition,
+					cursorTelemetry: cursorTelemetryRef.current,
+					timeMs,
+					cropRegion,
+				});
+
+				if (!applySmoothing) {
+					screenFollowPositionRef.current = targetPosition;
+					effectiveScreenPositionRef.current = targetPosition;
+					return targetPosition;
+				}
+
+				const previousPosition =
+					screenFollowPositionRef.current ?? effectiveScreenPositionRef.current ?? basePosition;
+				const smoothedPosition = smoothScreenFramingPosition(targetPosition, previousPosition);
+				screenFollowPositionRef.current = smoothedPosition;
+				effectiveScreenPositionRef.current = smoothedPosition;
+				return smoothedPosition;
+			},
+			[cropRegion],
+		);
+
 		const layoutVideoContent = useCallback(() => {
 			const container = containerRef.current;
 			const app = appRef.current;
@@ -271,6 +504,20 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				};
 			}
 
+			const effectiveScreenPosition = resolveEffectiveScreenPosition(
+				currentTimeRef.current,
+				isPlayingRef.current,
+			);
+			const safeZoneDefinition = resolveSafeZoneDefinition(safeZonePreset);
+			const nativeAspectIsPortrait =
+				(lockedVideoDimensionsRef.current?.height ?? 0) >
+				(lockedVideoDimensionsRef.current?.width ?? 0);
+			const safeAreaInsets =
+				safeZoneDefinition &&
+				(aspectRatio === "native" ? nativeAspectIsPortrait : isPortraitAspectRatio(aspectRatio))
+					? safeZoneDefinition.insets
+					: null;
+
 			const result = layoutVideoContentUtil({
 				container,
 				app,
@@ -284,7 +531,12 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				webcamDimensions,
 				webcamLayoutPreset,
 				webcamPosition,
+				webcamScale,
+				webcamStackPosition,
 				webcamMaskShape,
+				screenPosition: effectiveScreenPosition,
+				screenFillMode: isBackgroundDisabled(wallpaper) ? "cover" : "contain",
+				safeAreaInsets,
 			});
 
 			if (result) {
@@ -293,8 +545,10 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				baseScaleRef.current = result.baseScale;
 				baseOffsetRef.current = result.baseOffset;
 				baseMaskRef.current = result.maskRect;
+				contentRectRef.current = result.contentRect;
 				cropBoundsRef.current = result.cropBounds;
 				setWebcamLayout(result.webcamRect);
+				setScreenPanLayout(result.screenPan);
 
 				// Reset camera container to identity
 				cameraContainer.scale.set(1);
@@ -306,16 +560,23 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					: null;
 
 				updateOverlayForRegion(activeRegion);
+				updateMouseSpotlight();
 			}
 		}, [
 			updateOverlayForRegion,
+			updateMouseSpotlight,
 			cropRegion,
 			borderRadius,
 			padding,
 			webcamDimensions,
 			webcamLayoutPreset,
 			webcamPosition,
+			webcamStackPosition,
 			webcamMaskShape,
+			webcamScale,
+			resolveEffectiveScreenPosition,
+			safeZonePreset,
+			aspectRatio,
 		]);
 
 		useEffect(() => {
@@ -329,6 +590,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 
 		useImperativeHandle(ref, () => ({
 			video: videoRef.current,
+			webcamVideo: webcamVideoRef.current,
 			app: appRef.current,
 			videoSprite: videoSpriteRef.current,
 			videoContainer: videoContainerRef.current,
@@ -353,6 +615,129 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				video.pause();
 			},
 		}));
+
+		const ensurePreviewAudioGraph = useCallback(async () => {
+			if (!micAudioPath && !systemAudioPath) {
+				return null;
+			}
+
+			const existingContext = audioContextRef.current;
+			if (existingContext) {
+				if (existingContext.state === "suspended") {
+					await existingContext.resume().catch(() => undefined);
+				}
+				return existingContext;
+			}
+
+			const context = new AudioContext();
+			audioContextRef.current = context;
+
+			if (micAudioRef.current) {
+				const micSource = context.createMediaElementSource(micAudioRef.current);
+				const micGainNode = context.createGain();
+				const micAnalyser = context.createAnalyser();
+				micAnalyser.fftSize = 1024;
+				micSource.connect(micGainNode);
+				micGainNode.connect(micAnalyser);
+				micAnalyser.connect(context.destination);
+				micGainNodeRef.current = micGainNode;
+				micAnalyserRef.current = micAnalyser;
+			}
+
+			if (systemAudioRef.current) {
+				const systemSource = context.createMediaElementSource(systemAudioRef.current);
+				const systemGainNode = context.createGain();
+				systemSource.connect(systemGainNode);
+				systemGainNode.connect(context.destination);
+				systemGainNodeRef.current = systemGainNode;
+			}
+
+			return context;
+		}, [micAudioPath, systemAudioPath]);
+
+		const syncTrackToPrimaryVideo = useCallback(
+			(track: HTMLMediaElement | null) => {
+				const primaryVideo = videoRef.current;
+				if (!track || !primaryVideo) {
+					return;
+				}
+
+				const pitchTrack = track as HTMLMediaElement & {
+					preservesPitch?: boolean;
+					mozPreservesPitch?: boolean;
+					webkitPreservesPitch?: boolean;
+				};
+				pitchTrack.preservesPitch = true;
+				pitchTrack.mozPreservesPitch = true;
+				pitchTrack.webkitPreservesPitch = true;
+				track.playbackRate = primaryVideo.playbackRate;
+
+				const driftThreshold = primaryVideo.paused || primaryVideo.ended ? 0.01 : 0.04;
+				if (Math.abs(track.currentTime - primaryVideo.currentTime) > driftThreshold) {
+					track.currentTime = primaryVideo.currentTime;
+				}
+
+				if (primaryVideo.paused || primaryVideo.ended) {
+					track.pause();
+					return;
+				}
+
+				if (track.paused) {
+					void track.play().catch(() => undefined);
+				}
+			},
+			[],
+		);
+
+		const updatePreviewAudioMix = useCallback(() => {
+			const now =
+				typeof performance !== "undefined" && typeof performance.now === "function"
+					? performance.now()
+					: Date.now();
+			const previousUpdateAt = lastAudioMixUpdateRef.current ?? now;
+			const deltaMs = Math.max(0, now - previousUpdateAt);
+			lastAudioMixUpdateRef.current = now;
+
+			const timeMs = Math.max(0, Math.round(currentTimeRef.current));
+			const micGainBase = micAudioMix.enabled
+				? resolveAutomationGain(
+						micAudioMix.baseGain,
+						micAudioMix.automationPoints,
+						timeMs,
+					)
+				: 0;
+			const systemGainBase = systemAudioMix.enabled
+				? resolveAutomationGain(
+						systemAudioMix.baseGain,
+						systemAudioMix.automationPoints,
+						timeMs,
+					)
+				: 0;
+
+			let micLevel = 0;
+			if (micAnalyserRef.current) {
+				const analyser = micAnalyserRef.current;
+				const buffer = new Float32Array(analyser.fftSize);
+				analyser.getFloatTimeDomainData(buffer);
+				micLevel = calculateRmsLevel(buffer);
+			}
+
+			const duckTarget = resolveDuckTargetGain(micLevel, audioDucking);
+			const currentDuckGain = duckingGainRef.current;
+			duckingGainRef.current = smoothTowardsTarget(
+				currentDuckGain,
+				duckTarget,
+				deltaMs,
+				duckTarget < currentDuckGain ? audioDucking.attackMs : audioDucking.releaseMs,
+			);
+
+			if (micGainNodeRef.current) {
+				micGainNodeRef.current.gain.value = micGainBase;
+			}
+			if (systemGainNodeRef.current) {
+				systemGainNodeRef.current.gain.value = systemGainBase * duckingGainRef.current;
+			}
+		}, [audioDucking, micAudioMix, systemAudioMix]);
 
 		const updateFocusFromClientPoint = (clientX: number, clientY: number) => {
 			const overlayEl = overlayRef.current;
@@ -428,7 +813,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 
 		// ── Webcam PiP drag handlers ──
 
-		const handleWebcamPointerDown = (event: React.PointerEvent<HTMLVideoElement>) => {
+		const handleWebcamPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
 			if (isPlayingRef.current) return;
 			if (webcamLayoutPreset !== "picture-in-picture") return;
 			event.preventDefault();
@@ -444,7 +829,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			};
 		};
 
-		const handleWebcamPointerMove = (event: React.PointerEvent<HTMLVideoElement>) => {
+		const handleWebcamPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
 			if (!isDraggingWebcamRef.current) return;
 			event.preventDefault();
 			event.stopPropagation();
@@ -462,7 +847,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			onWebcamPositionChange({ cx, cy });
 		};
 
-		const handleWebcamPointerUp = (event: React.PointerEvent<HTMLVideoElement>) => {
+		const handleWebcamPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
 			if (!isDraggingWebcamRef.current) return;
 			isDraggingWebcamRef.current = false;
 			try {
@@ -473,13 +858,93 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			onWebcamPositionDragEnd?.();
 		};
 
+		const handleScreenPanPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+			if (isPlayingRef.current || !screenPanLayout || !onScreenPositionChange) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const startingPosition =
+				effectiveScreenPositionRef.current ?? normalizeScreenPosition(screenPositionRef.current);
+			if (screenFramingModeRef.current !== "manual") {
+				onScreenFramingModeChange?.("manual");
+				screenFramingModeRef.current = "manual";
+				screenFollowPositionRef.current = null;
+				screenPositionRef.current = startingPosition;
+				onScreenPositionChange(startingPosition);
+			}
+			isDraggingScreenRef.current = true;
+			event.currentTarget.setPointerCapture(event.pointerId);
+			screenPanDragRef.current = {
+				startClientX: event.clientX,
+				startCx: startingPosition.cx,
+				startCy: startingPosition.cy,
+				overflowX: screenPanLayout.overflowX,
+			};
+		};
+
+		const handleScreenPanPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+			if (!isDraggingScreenRef.current || !onScreenPositionChange) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const { startClientX, startCx, startCy, overflowX } = screenPanDragRef.current;
+			if (overflowX <= 0.5) return;
+			const deltaX = event.clientX - startClientX;
+			const nextCx = clamp01(startCx - deltaX / overflowX);
+			onScreenPositionChange({
+				cx: nextCx,
+				cy: startCy,
+			});
+		};
+
+		const handleScreenPanPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+			if (!isDraggingScreenRef.current) return;
+			isDraggingScreenRef.current = false;
+			try {
+				event.currentTarget.releasePointerCapture(event.pointerId);
+			} catch {
+				// Pointer may already be released.
+			}
+			onScreenPositionDragEnd?.();
+		};
+
 		useEffect(() => {
 			zoomRegionsRef.current = zoomRegions;
 		}, [zoomRegions]);
 
 		useEffect(() => {
 			cursorTelemetryRef.current = cursorTelemetry;
-		}, [cursorTelemetry]);
+			if (pixiReady && videoReady && screenFramingModeRef.current === "cursor-follow") {
+				layoutVideoContentRef.current?.();
+			}
+		}, [cursorTelemetry, pixiReady, videoReady]);
+
+		useEffect(() => {
+			currentTimeRef.current = currentTime * 1000;
+			if (pixiReady && videoReady && screenFramingModeRef.current === "cursor-follow") {
+				layoutVideoContentRef.current?.();
+			}
+			updateMouseSpotlight();
+		}, [currentTime, pixiReady, videoReady, updateMouseSpotlight]);
+
+		useEffect(() => {
+			screenPositionRef.current = normalizeScreenPosition(screenPosition);
+			if (screenFramingMode !== "cursor-follow") {
+				effectiveScreenPositionRef.current = screenPositionRef.current;
+			}
+			if (pixiReady && videoReady) {
+				layoutVideoContentRef.current?.();
+			}
+		}, [screenPosition, screenFramingMode, pixiReady, videoReady]);
+
+		useEffect(() => {
+			screenFramingModeRef.current = screenFramingMode;
+			if (screenFramingMode !== "cursor-follow") {
+				screenFollowPositionRef.current = null;
+				effectiveScreenPositionRef.current = screenPositionRef.current;
+			}
+			if (pixiReady && videoReady) {
+				layoutVideoContentRef.current?.();
+			}
+		}, [screenFramingMode, pixiReady, videoReady]);
 
 		useEffect(() => {
 			selectedZoomIdRef.current = selectedZoomId;
@@ -613,6 +1078,11 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			if (!pixiReady || !videoReady) return;
 			updateOverlayForRegion(selectedZoom);
 		}, [selectedZoom, pixiReady, videoReady, updateOverlayForRegion]);
+
+		useEffect(() => {
+			if (!pixiReady || !videoReady) return;
+			updateMouseSpotlight();
+		}, [pixiReady, videoReady, updateMouseSpotlight, cursorTelemetry, mouseSpotlightEnabled]);
 
 		useEffect(() => {
 			const overlayEl = overlayRef.current;
@@ -846,6 +1316,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				state.x = appliedTransform.x;
 				state.y = appliedTransform.y;
 				state.appliedScale = appliedTransform.scale;
+				updateMouseSpotlight(appliedTransform);
 			};
 
 			const ticker = () => {
@@ -1016,7 +1487,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					app.ticker.remove(ticker);
 				}
 			};
-		}, [pixiReady, videoReady]);
+		}, [pixiReady, videoReady, updateMouseSpotlight]);
 
 		const handleLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement, Event>) => {
 			const video = e.currentTarget;
@@ -1050,10 +1521,18 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			() => getWebcamLayoutCssBoxShadow(webcamLayoutPreset),
 			[webcamLayoutPreset],
 		);
+		const aiCutoutVideoEnabled =
+			webcamBackgroundMode !== "original" &&
+			webcamCutoutBackend === "backgroundremover" &&
+			Boolean(webcamAiCutoutVideoPath);
+		const effectiveWebcamVideoPath =
+			aiCutoutVideoEnabled && webcamAiCutoutVideoPath
+				? webcamAiCutoutVideoPath
+				: webcamVideoPath;
 
 		useEffect(() => {
 			const webcamVideo = webcamVideoRef.current;
-			if (!webcamVideo || !webcamVideoPath) {
+			if (!webcamVideo || !effectiveWebcamVideoPath) {
 				setWebcamDimensions(null);
 				return;
 			}
@@ -1072,54 +1551,631 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			return () => {
 				webcamVideo.removeEventListener("loadedmetadata", handleLoadedMetadata);
 			};
-		}, [webcamVideoPath]);
+		}, [effectiveWebcamVideoPath]);
 
-		useEffect(() => {
+		const syncWebcamToPrimaryVideo = useCallback(() => {
 			const webcamVideo = webcamVideoRef.current;
-			if (!webcamVideo || !webcamVideoPath) {
+			const primaryVideo = videoRef.current;
+			if (!webcamVideo || !primaryVideo || !effectiveWebcamVideoPath) {
 				return;
 			}
 
-			const activeSpeedRegion =
-				speedRegions.find(
-					(region) => currentTime * 1000 >= region.startMs && currentTime * 1000 < region.endMs,
-				) ?? null;
-			webcamVideo.playbackRate = activeSpeedRegion ? activeSpeedRegion.speed : 1;
+			webcamVideo.playbackRate = primaryVideo.playbackRate;
 
-			if (!isPlaying) {
+			const driftThreshold = primaryVideo.paused || primaryVideo.ended ? 0.01 : 0.04;
+			if (Math.abs(webcamVideo.currentTime - primaryVideo.currentTime) > driftThreshold) {
+				webcamVideo.currentTime = primaryVideo.currentTime;
+			}
+
+			if (primaryVideo.paused || primaryVideo.ended) {
 				webcamVideo.pause();
-				if (Math.abs(webcamVideo.currentTime - currentTime) > 0.05) {
-					webcamVideo.currentTime = currentTime;
-				}
 				return;
 			}
 
-			if (Math.abs(webcamVideo.currentTime - currentTime) > 0.15) {
-				webcamVideo.currentTime = currentTime;
+			if (webcamVideo.paused) {
+				webcamVideo.play().catch(() => {
+					// Ignore webcam autoplay restoration failures.
+				});
+			}
+		}, [effectiveWebcamVideoPath]);
+
+		useEffect(() => {
+			if (!effectiveWebcamVideoPath) {
+				return;
 			}
 
-			webcamVideo.play().catch(() => {
-				// Ignore webcam autoplay restoration failures.
-			});
-		}, [currentTime, isPlaying, speedRegions, webcamVideoPath]);
+			syncWebcamToPrimaryVideo();
+		}, [
+			currentTime,
+			isPlaying,
+			speedRegions,
+			syncWebcamToPrimaryVideo,
+			effectiveWebcamVideoPath,
+		]);
+
+		useEffect(() => {
+			if (!isPlaying || !effectiveWebcamVideoPath) {
+				return;
+			}
+
+			let animationFrameId: number | null = null;
+
+			const tick = () => {
+				syncWebcamToPrimaryVideo();
+				animationFrameId = requestAnimationFrame(tick);
+			};
+
+			tick();
+
+			return () => {
+				if (animationFrameId !== null) {
+					cancelAnimationFrame(animationFrameId);
+				}
+			};
+		}, [isPlaying, syncWebcamToPrimaryVideo, effectiveWebcamVideoPath]);
 
 		useEffect(() => {
 			const webcamVideo = webcamVideoRef.current;
-			if (!webcamVideo || !webcamVideoPath) {
+			if (!webcamVideo || !effectiveWebcamVideoPath) {
 				return;
 			}
 
 			webcamVideo.pause();
 			webcamVideo.currentTime = 0;
-		}, [webcamVideoPath]);
+		}, [effectiveWebcamVideoPath]);
+
+		useEffect(() => {
+			if (!aiCutoutVideoEnabled || !webcamVideoPath) {
+				return;
+			}
+
+			const originalWebcamVideo = webcamOriginalVideoRef.current;
+			if (!originalWebcamVideo) {
+				return;
+			}
+
+			syncTrackToPrimaryVideo(originalWebcamVideo);
+		}, [
+			aiCutoutVideoEnabled,
+			currentTime,
+			isPlaying,
+			speedRegions,
+			syncTrackToPrimaryVideo,
+			webcamVideoPath,
+		]);
+
+		useEffect(() => {
+			const originalWebcamVideo = webcamOriginalVideoRef.current;
+			if (!originalWebcamVideo) {
+				return;
+			}
+
+			originalWebcamVideo.pause();
+			originalWebcamVideo.currentTime = 0;
+		}, [aiCutoutVideoEnabled, webcamVideoPath]);
+
+		useEffect(() => {
+			const webcamBackgroundVideo = webcamBackgroundVideoRef.current;
+			if (
+				!webcamBackgroundVideo ||
+				!webcamBackgroundVideoPath ||
+				!isWebcamBackgroundVideoEnabled(webcamBackgroundMode)
+			) {
+				return;
+			}
+
+			syncTrackToPrimaryVideo(webcamBackgroundVideo);
+		}, [
+			currentTime,
+			isPlaying,
+			speedRegions,
+			syncTrackToPrimaryVideo,
+			webcamBackgroundMode,
+			webcamBackgroundVideoPath,
+		]);
+
+		useEffect(() => {
+			if (
+				!isPlaying ||
+				!webcamBackgroundVideoPath ||
+				!isWebcamBackgroundVideoEnabled(webcamBackgroundMode)
+			) {
+				return;
+			}
+
+			let animationFrameId: number | null = null;
+
+			const tick = () => {
+				syncTrackToPrimaryVideo(webcamBackgroundVideoRef.current);
+				animationFrameId = requestAnimationFrame(tick);
+			};
+
+			tick();
+
+			return () => {
+				if (animationFrameId !== null) {
+					cancelAnimationFrame(animationFrameId);
+				}
+			};
+		}, [
+			isPlaying,
+			syncTrackToPrimaryVideo,
+			webcamBackgroundMode,
+			webcamBackgroundVideoPath,
+		]);
+
+		useEffect(() => {
+			const webcamBackgroundVideo = webcamBackgroundVideoRef.current;
+			if (!webcamBackgroundVideo) {
+				return;
+			}
+
+			webcamBackgroundVideo.pause();
+			webcamBackgroundVideo.currentTime = 0;
+		}, [webcamBackgroundVideoPath]);
+
+		useEffect(() => {
+			lastAudioMixUpdateRef.current = null;
+			duckingGainRef.current = 1;
+			updatePreviewAudioMix();
+		}, [micAudioMix, systemAudioMix, audioDucking, updatePreviewAudioMix]);
+
+		useEffect(() => {
+			const micAudio = micAudioRef.current;
+			const systemAudio = systemAudioRef.current;
+
+			if (micAudio) {
+				syncTrackToPrimaryVideo(micAudio);
+			}
+			if (systemAudio) {
+				syncTrackToPrimaryVideo(systemAudio);
+			}
+			updatePreviewAudioMix();
+		}, [
+			currentTime,
+			isPlaying,
+			speedRegions,
+			micAudioPath,
+			systemAudioPath,
+			syncTrackToPrimaryVideo,
+			updatePreviewAudioMix,
+		]);
+
+		useEffect(() => {
+			if (!isPlaying || (!micAudioPath && !systemAudioPath)) {
+				if (audioMixAnimationRef.current !== null) {
+					cancelAnimationFrame(audioMixAnimationRef.current);
+					audioMixAnimationRef.current = null;
+				}
+				return;
+			}
+
+			let cancelled = false;
+
+			const tick = async () => {
+				if (cancelled) {
+					return;
+				}
+				await ensurePreviewAudioGraph();
+				syncTrackToPrimaryVideo(micAudioRef.current);
+				syncTrackToPrimaryVideo(systemAudioRef.current);
+				updatePreviewAudioMix();
+				audioMixAnimationRef.current = requestAnimationFrame(() => {
+					void tick();
+				});
+			};
+
+			void tick();
+
+			return () => {
+				cancelled = true;
+				if (audioMixAnimationRef.current !== null) {
+					cancelAnimationFrame(audioMixAnimationRef.current);
+					audioMixAnimationRef.current = null;
+				}
+			};
+		}, [
+			ensurePreviewAudioGraph,
+			isPlaying,
+			micAudioPath,
+			systemAudioPath,
+			syncTrackToPrimaryVideo,
+			updatePreviewAudioMix,
+		]);
+
+		useEffect(() => {
+			const micAudio = micAudioRef.current;
+			const systemAudio = systemAudioRef.current;
+			if (micAudio) {
+				micAudio.pause();
+				micAudio.currentTime = 0;
+			}
+			if (systemAudio) {
+				systemAudio.pause();
+				systemAudio.currentTime = 0;
+			}
+			duckingGainRef.current = 1;
+			lastAudioMixUpdateRef.current = null;
+		}, [micAudioPath, systemAudioPath]);
+
+		useEffect(() => {
+			if (micAudioPath || systemAudioPath) {
+				return;
+			}
+			const context = audioContextRef.current;
+			audioContextRef.current = null;
+			micGainNodeRef.current = null;
+			systemGainNodeRef.current = null;
+			micAnalyserRef.current = null;
+			if (context) {
+				void context.close().catch(() => undefined);
+			}
+		}, [micAudioPath, systemAudioPath]);
+
+		const webcamCutoutEnabled = isWebcamCutoutEnabled(webcamBackgroundMode);
+		const webcamBackgroundBlurEnabled = isWebcamBackgroundBlurEnabled(webcamBackgroundMode);
+		const webcamBackgroundImageEnabled = isWebcamBackgroundImageEnabled(webcamBackgroundMode);
+		const webcamBackgroundVideoEnabled = isWebcamBackgroundVideoEnabled(webcamBackgroundMode);
+		const webcamNoiseReductionEnabled =
+			!aiCutoutVideoEnabled && isWebcamNoiseReductionEnabled(webcamNoiseReduction);
+		const webcamNoiseReductionStrength = resolveWebcamNoiseReductionStrength(webcamNoiseReduction);
+		const webcamProcessingEnabled =
+			webcamNoiseReductionEnabled ||
+			(webcamCutoutEnabled &&
+				(!aiCutoutVideoEnabled ||
+					webcamBackgroundBlurEnabled ||
+					webcamBackgroundImageEnabled ||
+					webcamBackgroundVideoEnabled));
+
+		const renderWebcamCutout = useCallback(async () => {
+			if (!webcamProcessingEnabled) {
+				return;
+			}
+
+			const webcamVideo = webcamVideoRef.current;
+			const originalBackdropVideo = webcamOriginalVideoRef.current ?? webcamVideoRef.current;
+			const webcamCanvas = webcamCanvasRef.current;
+			const layout = webcamLayout;
+			if (!webcamVideo || !webcamCanvas || !layout || !webcamVideoPath) {
+				return;
+			}
+
+			if (webcamVideo.readyState < 2 || webcamVideo.videoWidth <= 0 || webcamVideo.videoHeight <= 0) {
+				return;
+			}
+			if (
+				aiCutoutVideoEnabled &&
+				webcamBackgroundBlurEnabled &&
+				(!originalBackdropVideo ||
+					originalBackdropVideo.readyState < 2 ||
+					originalBackdropVideo.videoWidth <= 0 ||
+					originalBackdropVideo.videoHeight <= 0)
+			) {
+				return;
+			}
+
+			if (webcamCutoutRenderInFlightRef.current) {
+				webcamCutoutRenderPendingRef.current = true;
+				return;
+			}
+
+			webcamCutoutRenderInFlightRef.current = true;
+			try {
+				const dpr = window.devicePixelRatio || 1;
+				const targetWidth = Math.max(1, Math.round(layout.width * dpr));
+				const targetHeight = Math.max(1, Math.round(layout.height * dpr));
+
+				if (webcamCanvas.width !== targetWidth) {
+					webcamCanvas.width = targetWidth;
+				}
+				if (webcamCanvas.height !== targetHeight) {
+					webcamCanvas.height = targetHeight;
+				}
+
+				const sourceCrop = resolveWebcamSourceCrop({
+					sourceWidth: webcamVideo.videoWidth,
+					sourceHeight: webcamVideo.videoHeight,
+					targetWidth,
+					targetHeight,
+					layoutPreset: webcamLayoutPreset,
+					webcamScale,
+					contentPosition: webcamContentPosition,
+				});
+
+				const timestampMs = Math.max(0, Math.round(webcamVideo.currentTime * 1000));
+				let processedSource: CanvasImageSource = webcamVideo;
+				let processedSourceCrop:
+					| {
+							x: number;
+							y: number;
+							width: number;
+							height: number;
+					  }
+					| undefined = sourceCrop;
+
+				if (webcamNoiseReductionEnabled) {
+					const denoiseCanvas =
+						webcamDenoiseCanvasRef.current ??
+						(webcamDenoiseCanvasRef.current = document.createElement("canvas"));
+					if (denoiseCanvas.width !== targetWidth) {
+						denoiseCanvas.width = targetWidth;
+					}
+					if (denoiseCanvas.height !== targetHeight) {
+						denoiseCanvas.height = targetHeight;
+					}
+
+					const denoiseRenderer =
+						webcamDenoiseRendererRef.current ??
+						(webcamDenoiseRendererRef.current = new WebcamDenoiseRenderer());
+					await denoiseRenderer.render({
+						source: webcamVideo,
+						targetCanvas: denoiseCanvas,
+						timestampMs,
+						sourceCrop,
+						noiseReduction: webcamNoiseReductionStrength * 100,
+					});
+					processedSource = denoiseCanvas;
+					processedSourceCrop = undefined;
+				}
+
+				if (webcamCutoutEnabled) {
+					if (aiCutoutVideoEnabled) {
+						const ctx = webcamCanvas.getContext("2d");
+						if (!ctx) {
+							return;
+						}
+						ctx.imageSmoothingEnabled = true;
+						ctx.imageSmoothingQuality = "high";
+						ctx.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+
+						if (webcamBackgroundImageEnabled || webcamBackgroundVideoEnabled) {
+							drawCanvasImageCover({
+								ctx,
+								image: webcamBackgroundVideoEnabled
+									? webcamBackgroundVideoRef.current
+									: webcamBackgroundImageRef.current,
+								x: 0,
+								y: 0,
+								width: targetWidth,
+								height: targetHeight,
+							});
+						} else if (webcamBackgroundBlurEnabled) {
+							drawBlurredCanvasSourceRect({
+								ctx,
+								source: originalBackdropVideo,
+								sourceCrop,
+								x: 0,
+								y: 0,
+								width: targetWidth,
+								height: targetHeight,
+								blurPx: resolveWebcamBackdropBlurStrength(webcamCutoutBlurStrength),
+							});
+						}
+
+						drawCanvasSourceRect({
+							ctx,
+							source: processedSource,
+							sourceCrop: processedSourceCrop,
+							x: 0,
+							y: 0,
+							width: targetWidth,
+							height: targetHeight,
+						});
+						return;
+					}
+
+					const renderer =
+						webcamCutoutRendererRef.current ??
+						(webcamCutoutRendererRef.current = new WebcamCutoutRenderer());
+					const cutoutCanvas =
+						webcamBackgroundBlurEnabled ||
+						webcamBackgroundImageEnabled ||
+						webcamBackgroundVideoEnabled
+							? webcamCutoutCompositeCanvasRef.current ??
+								(webcamCutoutCompositeCanvasRef.current = document.createElement("canvas"))
+							: webcamCanvas;
+					if (cutoutCanvas.width !== targetWidth) {
+						cutoutCanvas.width = targetWidth;
+					}
+					if (cutoutCanvas.height !== targetHeight) {
+						cutoutCanvas.height = targetHeight;
+					}
+
+					await renderer.render({
+						source: processedSource,
+						targetCanvas: cutoutCanvas,
+						timestampMs,
+						segmentationModelPath: webcamSegmentationModelPath,
+						sourceCrop: processedSourceCrop,
+						threshold: webcamCutoutThreshold,
+						feather: webcamCutoutFeather,
+						blurStrength: webcamCutoutBlurStrength,
+						segmentationQuality: webcamSegmentationQuality,
+					});
+
+					if (webcamBackgroundImageEnabled || webcamBackgroundVideoEnabled) {
+						const ctx = webcamCanvas.getContext("2d");
+						if (!ctx) {
+							return;
+						}
+						ctx.imageSmoothingEnabled = true;
+						ctx.imageSmoothingQuality = "high";
+						ctx.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+						drawCanvasImageCover({
+							ctx,
+							image: webcamBackgroundVideoEnabled
+								? webcamBackgroundVideoRef.current
+								: webcamBackgroundImageRef.current,
+							x: 0,
+							y: 0,
+							width: targetWidth,
+							height: targetHeight,
+						});
+						ctx.drawImage(cutoutCanvas, 0, 0, targetWidth, targetHeight);
+					} else if (webcamBackgroundBlurEnabled) {
+						const ctx = webcamCanvas.getContext("2d");
+						if (!ctx) {
+							return;
+						}
+						ctx.imageSmoothingEnabled = true;
+						ctx.imageSmoothingQuality = "high";
+						ctx.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+						drawBlurredCanvasSourceRect({
+							ctx,
+							source: processedSource,
+							sourceCrop: processedSourceCrop,
+							x: 0,
+							y: 0,
+							width: targetWidth,
+							height: targetHeight,
+							blurPx: resolveWebcamBackdropBlurStrength(webcamCutoutBlurStrength),
+						});
+						ctx.drawImage(cutoutCanvas, 0, 0, targetWidth, targetHeight);
+					}
+				} else {
+					const ctx = webcamCanvas.getContext("2d");
+					if (!ctx) {
+						return;
+					}
+					ctx.imageSmoothingEnabled = true;
+					ctx.imageSmoothingQuality = "high";
+					ctx.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+					drawCanvasSourceRect({
+						ctx,
+						source: processedSource,
+						sourceCrop: processedSourceCrop,
+						x: 0,
+						y: 0,
+						width: targetWidth,
+						height: targetHeight,
+					});
+				}
+			} finally {
+				webcamCutoutRenderInFlightRef.current = false;
+				if (webcamCutoutRenderPendingRef.current) {
+					webcamCutoutRenderPendingRef.current = false;
+					queueMicrotask(() => {
+						void renderWebcamCutout();
+					});
+				}
+			}
+		}, [
+			webcamCutoutEnabled,
+			aiCutoutVideoEnabled,
+			webcamBackgroundImageEnabled,
+			webcamBackgroundVideoEnabled,
+			webcamLayout,
+			webcamLayoutPreset,
+			webcamNoiseReductionEnabled,
+			webcamNoiseReductionStrength,
+			webcamProcessingEnabled,
+			webcamBackgroundBlurEnabled,
+			webcamContentPosition,
+			webcamScale,
+			webcamSegmentationModelPath,
+			webcamCutoutThreshold,
+			webcamCutoutFeather,
+			webcamCutoutBlurStrength,
+			webcamSegmentationQuality,
+			effectiveWebcamVideoPath,
+			webcamVideoPath,
+		]);
+
+		useEffect(() => {
+			renderWebcamCutoutRef.current = renderWebcamCutout;
+		}, [renderWebcamCutout]);
+
+		useEffect(() => {
+			if (!webcamBackgroundImageEnabled) {
+				webcamBackgroundImageRef.current = null;
+				void renderWebcamCutoutRef.current?.();
+				return;
+			}
+
+			webcamBackgroundImageRef.current = null;
+			const imageUrl = resolveMediaFileUrl(webcamBackgroundImagePath);
+			if (!imageUrl) {
+				void renderWebcamCutoutRef.current?.();
+				return;
+			}
+
+			let cancelled = false;
+			const image = new Image();
+			image.onload = () => {
+				if (cancelled) {
+					return;
+				}
+				webcamBackgroundImageRef.current = image;
+				void renderWebcamCutoutRef.current?.();
+			};
+			image.onerror = () => {
+				if (!cancelled) {
+					console.warn("Failed to load webcam background image:", imageUrl);
+				}
+			};
+			image.src = imageUrl;
+
+			return () => {
+				cancelled = true;
+			};
+		}, [webcamBackgroundImageEnabled, webcamBackgroundImagePath]);
+
+		useEffect(() => {
+			if (!webcamProcessingEnabled || !webcamVideoPath) {
+				const webcamCanvas = webcamCanvasRef.current;
+				if (webcamCanvas) {
+					const ctx = webcamCanvas.getContext("2d");
+					ctx?.clearRect(0, 0, webcamCanvas.width, webcamCanvas.height);
+				}
+				return;
+			}
+
+			void renderWebcamCutout();
+		}, [currentTime, renderWebcamCutout, webcamProcessingEnabled, webcamVideoPath, webcamLayout]);
+
+		useEffect(() => {
+			if (!webcamProcessingEnabled || !isPlaying || !webcamVideoPath) {
+				if (webcamCutoutAnimationRef.current !== null) {
+					cancelAnimationFrame(webcamCutoutAnimationRef.current);
+					webcamCutoutAnimationRef.current = null;
+				}
+				return;
+			}
+
+			const tick = () => {
+				void renderWebcamCutout();
+				webcamCutoutAnimationRef.current = requestAnimationFrame(tick);
+			};
+
+			webcamCutoutAnimationRef.current = requestAnimationFrame(tick);
+
+			return () => {
+				if (webcamCutoutAnimationRef.current !== null) {
+					cancelAnimationFrame(webcamCutoutAnimationRef.current);
+					webcamCutoutAnimationRef.current = null;
+				}
+			};
+		}, [isPlaying, renderWebcamCutout, webcamProcessingEnabled, effectiveWebcamVideoPath]);
+
+		useEffect(() => {
+			webcamDenoiseRendererRef.current?.reset();
+			webcamCutoutRendererRef.current?.dispose();
+			webcamCutoutRendererRef.current = null;
+		}, [
+			webcamNoiseReductionEnabled,
+			webcamNoiseReductionStrength,
+			webcamCutoutEnabled,
+			aiCutoutVideoEnabled,
+			effectiveWebcamVideoPath,
+			webcamSegmentationModelPath,
+		]);
 
 		useEffect(() => {
 			let mounted = true;
 			(async () => {
 				try {
-					if (!wallpaper) {
-						const def = await getAssetPath("wallpapers/wallpaper1.jpg");
-						if (mounted) setResolvedWallpaper(def);
+					if (!wallpaper || isBackgroundDisabled(wallpaper)) {
+						if (mounted) setResolvedWallpaper(NO_BACKGROUND_WALLPAPER);
 						return;
 					}
 
@@ -1157,7 +2213,13 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					const p = await getAssetPath(wallpaper.replace(/^\//, ""));
 					if (mounted) setResolvedWallpaper(p);
 				} catch (_err) {
-					if (mounted) setResolvedWallpaper(wallpaper || "/wallpapers/wallpaper1.jpg");
+					if (mounted) {
+						setResolvedWallpaper(
+							wallpaper && !isBackgroundDisabled(wallpaper)
+								? wallpaper
+								: NO_BACKGROUND_WALLPAPER,
+						);
+					}
 				}
 			})();
 			return () => {
@@ -1171,11 +2233,42 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					cancelAnimationFrame(videoReadyRafRef.current);
 					videoReadyRafRef.current = null;
 				}
+				if (webcamCutoutAnimationRef.current !== null) {
+					cancelAnimationFrame(webcamCutoutAnimationRef.current);
+					webcamCutoutAnimationRef.current = null;
+				}
+				webcamCutoutRendererRef.current?.dispose();
+				webcamCutoutRendererRef.current = null;
+				webcamDenoiseRendererRef.current?.dispose();
+				webcamDenoiseRendererRef.current = null;
+				webcamDenoiseCanvasRef.current = null;
+				webcamCutoutCompositeCanvasRef.current = null;
+				webcamBackgroundImageRef.current = null;
+				if (audioMixAnimationRef.current !== null) {
+					cancelAnimationFrame(audioMixAnimationRef.current);
+					audioMixAnimationRef.current = null;
+				}
+				const audioContext = audioContextRef.current;
+				audioContextRef.current = null;
+				micGainNodeRef.current = null;
+				systemGainNodeRef.current = null;
+				micAnalyserRef.current = null;
+				if (audioContext) {
+					void audioContext.close().catch(() => undefined);
+				}
 			};
 		}, []);
 
+		const backgroundDisabled = isBackgroundDisabled(resolvedWallpaper);
+		const safeZoneDefinition = resolveSafeZoneDefinition(safeZonePreset);
+		const nativeAspectIsPortrait =
+			(lockedVideoDimensionsRef.current?.height ?? 0) > (lockedVideoDimensionsRef.current?.width ?? 0);
+		const showSafeZones =
+			Boolean(safeZoneDefinition) &&
+			(aspectRatio === "native" ? nativeAspectIsPortrait : isPortraitAspectRatio(aspectRatio));
 		const isImageUrl = Boolean(
 			resolvedWallpaper &&
+				!backgroundDisabled &&
 				(resolvedWallpaper.startsWith("file://") ||
 					resolvedWallpaper.startsWith("http") ||
 					resolvedWallpaper.startsWith("/") ||
@@ -1183,7 +2276,9 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		);
 		const backgroundStyle = isImageUrl
 			? { backgroundImage: `url(${resolvedWallpaper || ""})` }
-			: { background: resolvedWallpaper || "" };
+			: backgroundDisabled
+				? {}
+				: { background: resolvedWallpaper || "" };
 
 		return (
 			<div
@@ -1203,13 +2298,15 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				}}
 			>
 				{/* Background layer - always render as DOM element with blur */}
-				<div
-					className="absolute inset-0 bg-cover bg-center"
-					style={{
-						...backgroundStyle,
-						filter: showBlur ? "blur(2px)" : "none",
-					}}
-				/>
+				{!backgroundDisabled && (
+					<div
+						className="absolute inset-0 bg-cover bg-center"
+						style={{
+							...backgroundStyle,
+							filter: showBlur ? "blur(2px)" : "none",
+						}}
+					/>
+				)}
 				<div
 					ref={containerRef}
 					className="absolute inset-0"
@@ -1220,6 +2317,13 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 								: "none",
 					}}
 				/>
+				{pixiReady && videoReady && (
+					<div
+						ref={spotlightRef}
+						className="absolute inset-0"
+						style={{ display: "none", pointerEvents: "none", zIndex: 18 }}
+					/>
+				)}
 				{webcamVideoPath &&
 					(() => {
 						const clipPath = getCssClipPath(webcamLayout?.maskShape ?? "rectangle");
@@ -1239,28 +2343,70 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 											? `drop-shadow(${webcamCssBoxShadow})`
 											: undefined,
 								}}
+								onPointerDown={handleWebcamPointerDown}
+								onPointerMove={handleWebcamPointerMove}
+								onPointerUp={handleWebcamPointerUp}
+								onPointerLeave={handleWebcamPointerUp}
 							>
 								<video
 									ref={webcamVideoRef}
-									src={webcamVideoPath}
-									className={`w-full h-full object-cover ${webcamLayoutPreset === "picture-in-picture" ? "cursor-grab active:cursor-grabbing" : "pointer-events-none"}`}
+									src={effectiveWebcamVideoPath}
+									className="w-full h-full object-cover pointer-events-none"
 									style={{
 										borderRadius: useClipPath ? 0 : (webcamLayout?.borderRadius ?? 0),
 										clipPath: clipPath ?? undefined,
 										boxShadow: useClipPath ? "none" : webcamCssBoxShadow,
-										backgroundColor: "#000",
+										backgroundColor: "transparent",
+										opacity: webcamProcessingEnabled ? 0 : 1,
 									}}
-									onPointerDown={handleWebcamPointerDown}
-									onPointerMove={handleWebcamPointerMove}
-									onPointerUp={handleWebcamPointerUp}
-									onPointerLeave={handleWebcamPointerUp}
 									muted
 									preload="metadata"
 									playsInline
 								/>
+								{aiCutoutVideoEnabled && (
+									<video
+										ref={webcamOriginalVideoRef}
+										src={webcamVideoPath}
+										className="hidden"
+										muted
+										preload="metadata"
+										playsInline
+									/>
+								)}
+								{webcamProcessingEnabled && (
+									<canvas
+										ref={webcamCanvasRef}
+										className="absolute inset-0 pointer-events-none"
+										style={{
+											width: "100%",
+											height: "100%",
+											borderRadius: useClipPath ? 0 : (webcamLayout?.borderRadius ?? 0),
+											clipPath: clipPath ?? undefined,
+											boxShadow: useClipPath ? "none" : webcamCssBoxShadow,
+											backgroundColor: "transparent",
+										}}
+									/>
+								)}
 							</div>
 						);
 					})()}
+				{screenPanLayout && (
+					<div
+						className="absolute"
+						style={{
+							left: screenPanLayout.rect.x,
+							top: screenPanLayout.rect.y,
+							width: screenPanLayout.rect.width,
+							height: screenPanLayout.rect.height,
+							zIndex: 15,
+							cursor: isDraggingScreenRef.current ? "grabbing" : "grab",
+						}}
+						onPointerDown={handleScreenPanPointerDown}
+						onPointerMove={handleScreenPanPointerMove}
+						onPointerUp={handleScreenPanPointerUp}
+						onPointerLeave={handleScreenPanPointerUp}
+					/>
+				)}
 				{/* Only render overlay after PIXI and video are fully initialized */}
 				{pixiReady && videoReady && (
 					<div
@@ -1277,6 +2423,12 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 							className="absolute rounded-md border border-[#34B27B]/80 bg-[#34B27B]/20 shadow-[0_0_0_1px_rgba(52,178,123,0.35)]"
 							style={{ display: "none", pointerEvents: "none" }}
 						/>
+						{showSafeZones && safeZoneDefinition && (
+							<SafeZoneOverlay
+								label={safeZoneDefinition.label}
+								insets={safeZoneDefinition.insets}
+							/>
+						)}
 						{(() => {
 							const filtered = (annotationRegions || []).filter((annotation) => {
 								if (typeof annotation.startMs !== "number" || typeof annotation.endMs !== "number")
@@ -1314,6 +2466,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 									isSelected={annotation.id === selectedAnnotationId}
 									containerWidth={overlayRef.current?.clientWidth || 800}
 									containerHeight={overlayRef.current?.clientHeight || 600}
+									currentTimeMs={Math.round(currentTime * 1000)}
 									onPositionChange={(id, position) => onAnnotationPositionChange?.(id, position)}
 									onSizeChange={(id, size) => onAnnotationSizeChange?.(id, size)}
 									onClick={handleAnnotationClick}
@@ -1324,12 +2477,44 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 						})()}
 					</div>
 				)}
+				{micAudioPath && (
+					<audio
+						ref={micAudioRef}
+						src={micAudioPath}
+						className="hidden"
+						preload="metadata"
+						playsInline
+					/>
+				)}
+				{systemAudioPath && (
+					<audio
+						ref={systemAudioRef}
+						src={systemAudioPath}
+						className="hidden"
+						preload="metadata"
+						playsInline
+					/>
+				)}
+				{webcamBackgroundVideoEnabled && webcamBackgroundVideoPath && (
+					<video
+						ref={webcamBackgroundVideoRef}
+						src={resolveMediaFileUrl(webcamBackgroundVideoPath) || undefined}
+						className="hidden"
+						preload="auto"
+						playsInline
+						muted
+						onLoadedData={() => {
+							void renderWebcamCutoutRef.current?.();
+						}}
+					/>
+				)}
 				<video
 					ref={videoRef}
 					src={videoPath}
 					className="hidden"
 					preload="metadata"
 					playsInline
+					muted={Boolean(micAudioPath || systemAudioPath)}
 					onLoadedMetadata={handleLoadedMetadata}
 					onDurationChange={(e) => {
 						onDurationChange(e.currentTarget.duration);
@@ -1344,3 +2529,56 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 VideoPlayback.displayName = "VideoPlayback";
 
 export default VideoPlayback;
+
+function SafeZoneOverlay({
+	label,
+	insets,
+}: {
+	label: string;
+	insets: { top: number; right: number; bottom: number; left: number };
+}) {
+	const safeWidth = Math.max(0, 1 - insets.left - insets.right);
+	const safeHeight = Math.max(0, 1 - insets.top - insets.bottom);
+
+	return (
+		<div className="absolute inset-0 pointer-events-none z-[24]">
+			{insets.top > 0 && (
+				<div
+					className="absolute left-0 right-0 top-0 bg-black/25 border-b border-dashed border-white/10"
+					style={{ height: `${insets.top * 100}%` }}
+				/>
+			)}
+			{insets.bottom > 0 && (
+				<div
+					className="absolute left-0 right-0 bottom-0 bg-black/25 border-t border-dashed border-white/10"
+					style={{ height: `${insets.bottom * 100}%` }}
+				/>
+			)}
+			{insets.left > 0 && (
+				<div
+					className="absolute left-0 top-0 bottom-0 bg-black/20 border-r border-dashed border-white/10"
+					style={{ width: `${insets.left * 100}%` }}
+				/>
+			)}
+			{insets.right > 0 && (
+				<div
+					className="absolute right-0 top-0 bottom-0 bg-black/20 border-l border-dashed border-white/10"
+					style={{ width: `${insets.right * 100}%` }}
+				/>
+			)}
+			<div
+				className="absolute rounded-xl border border-dashed border-white/45 shadow-[0_0_0_1px_rgba(0,0,0,0.25)]"
+				style={{
+					left: `${insets.left * 100}%`,
+					top: `${insets.top * 100}%`,
+					width: `${safeWidth * 100}%`,
+					height: `${safeHeight * 100}%`,
+				}}
+			>
+				<div className="absolute left-3 top-3 rounded-full bg-black/60 px-2 py-1 text-[10px] font-medium uppercase tracking-[0.18em] text-white/85">
+					{label} safe zone
+				</div>
+			</div>
+		</div>
+	);
+}

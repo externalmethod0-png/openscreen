@@ -1,5 +1,7 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { Rnd } from "react-rnd";
+import { resolveAnnotationMotionState } from "@/lib/annotationMotion";
+import { getCtaServiceAppearance } from "@/lib/ctaTemplates";
 import { cn } from "@/lib/utils";
 import { getArrowComponent } from "./ArrowSvgs";
 import type { AnnotationRegion } from "./types";
@@ -9,6 +11,7 @@ interface AnnotationOverlayProps {
 	isSelected: boolean;
 	containerWidth: number;
 	containerHeight: number;
+	currentTimeMs: number;
 	onPositionChange: (id: string, position: { x: number; y: number }) => void;
 	onSizeChange: (id: string, size: { width: number; height: number }) => void;
 	onClick: (id: string) => void;
@@ -16,11 +19,16 @@ interface AnnotationOverlayProps {
 	isSelectedBoost: boolean; // Boost z-index when selected for easy editing
 }
 
+function clamp(value: number, min: number, max: number) {
+	return Math.min(max, Math.max(min, value));
+}
+
 export function AnnotationOverlay({
 	annotation,
 	isSelected,
 	containerWidth,
 	containerHeight,
+	currentTimeMs,
 	onPositionChange,
 	onSizeChange,
 	onClick,
@@ -33,6 +41,13 @@ export function AnnotationOverlay({
 	const height = (annotation.size.height / 100) * containerHeight;
 
 	const isDraggingRef = useRef(false);
+	const motionState = useMemo(
+		() =>
+			resolveAnnotationMotionState(annotation, currentTimeMs, {
+				forceVisible: isSelected,
+			}),
+		[annotation, currentTimeMs, isSelected],
+	);
 
 	const renderArrow = () => {
 		const direction = annotation.figureData?.arrowDirection || "right";
@@ -43,9 +58,112 @@ export function AnnotationOverlay({
 		return <ArrowComponent color={color} strokeWidth={strokeWidth} />;
 	};
 
+	const renderTypingCaret = () => {
+		if (!motionState.showTypingCaret) {
+			return null;
+		}
+
+		return (
+			<span
+				aria-hidden="true"
+				className="inline-block align-baseline"
+				style={{
+					marginLeft: "0.08em",
+					width: "0.08em",
+					minWidth: "0.08em",
+					height: "1em",
+					backgroundColor: annotation.style.color,
+					boxShadow: `0 0 0.35em ${annotation.style.color}`,
+				}}
+			/>
+		);
+	};
+
+	const renderCtaBlock = () => {
+		if (!annotation.ctaBlock) {
+			return null;
+		}
+
+		const appearance = getCtaServiceAppearance(annotation.ctaBlock.service);
+		const iconSizePx = clamp(height * 0.46, 28, 64);
+		const badgeFontSize = clamp(annotation.style.fontSize * 0.42, 10, 16);
+		const mainFontSize = clamp(annotation.style.fontSize, 14, 34);
+
+		return (
+			<div
+				className="w-full h-full overflow-hidden"
+				style={{
+					borderRadius: `${Math.max(14, height * 0.18)}px`,
+					background: appearance.panelColor,
+					border: `2px solid ${appearance.panelBorderColor}`,
+					boxShadow: `0 18px 42px ${appearance.panelGlowColor}`,
+					padding: `${Math.max(10, height * 0.14)}px ${Math.max(14, width * 0.04)}px`,
+				}}
+			>
+				<div className="flex h-full w-full items-center gap-3">
+					<div
+						className="shrink-0 flex items-center justify-center"
+						style={{
+							width: `${iconSizePx}px`,
+							height: `${iconSizePx}px`,
+							borderRadius: `${Math.max(12, iconSizePx * 0.28)}px`,
+							background: appearance.logoPlateColor,
+							boxShadow: `0 8px 20px ${appearance.panelGlowColor}`,
+						}}
+					>
+						<img
+							src={appearance.logoDataUrl}
+							alt={appearance.displayName}
+							className="object-contain"
+							draggable={false}
+							style={{
+								width: `${iconSizePx * 0.74}px`,
+								height: `${iconSizePx * 0.74}px`,
+							}}
+						/>
+					</div>
+					<div className="min-w-0 flex-1 flex flex-col justify-center">
+						<div
+							className="self-start rounded-full font-semibold tracking-[0.16em] uppercase"
+							style={{
+								background: appearance.badgeColor,
+								color: appearance.badgeTextColor,
+								padding: `${Math.max(2, badgeFontSize * 0.28)}px ${Math.max(8, badgeFontSize * 0.75)}px`,
+								fontSize: `${badgeFontSize}px`,
+								lineHeight: 1,
+								marginBottom: `${Math.max(6, height * 0.06)}px`,
+							}}
+						>
+							{annotation.ctaBlock.eyebrow}
+						</div>
+						<div
+							className="font-semibold leading-[1.15] break-words whitespace-pre-wrap"
+							style={{
+								color: appearance.textColor,
+								fontSize: `${mainFontSize}px`,
+								fontFamily: annotation.style.fontFamily,
+								fontWeight: annotation.style.fontWeight,
+								fontStyle: annotation.style.fontStyle,
+								textDecoration: annotation.style.textDecoration,
+								textAlign: annotation.style.textAlign,
+							}}
+						>
+							{motionState.displayText}
+							{renderTypingCaret()}
+						</div>
+					</div>
+				</div>
+			</div>
+		);
+	};
+
 	const renderContent = () => {
 		switch (annotation.type) {
 			case "text":
+				if (annotation.ctaBlock) {
+					return renderCtaBlock();
+				}
+
 				return (
 					<div
 						className="w-full h-full flex items-center p-2 overflow-hidden"
@@ -78,7 +196,8 @@ export function AnnotationOverlay({
 								lineHeight: "1.4",
 							}}
 						>
-							{annotation.content}
+							{motionState.displayText}
+							{renderTypingCaret()}
 						</span>
 					</div>
 				);
@@ -130,7 +249,6 @@ export function AnnotationOverlay({
 				const yPercent = (d.y / containerHeight) * 100;
 				onPositionChange(annotation.id, { x: xPercent, y: yPercent });
 
-				// Reset dragging flag after a short delay to prevent click event
 				setTimeout(() => {
 					isDraggingRef.current = false;
 				}, 100);
@@ -153,7 +271,7 @@ export function AnnotationOverlay({
 				isSelected && "ring-2 ring-[#34B27B] ring-offset-2 ring-offset-transparent",
 			)}
 			style={{
-				zIndex: isSelectedBoost ? zIndex + 1000 : zIndex, // Boost selected annotation to ensure it's on top
+				zIndex: isSelectedBoost ? zIndex + 1000 : zIndex,
 				pointerEvents: isSelected ? "auto" : "none",
 				border: isSelected ? "2px solid rgba(52, 178, 123, 0.8)" : "none",
 				backgroundColor: isSelected ? "rgba(52, 178, 123, 0.1)" : "transparent",
@@ -212,6 +330,11 @@ export function AnnotationOverlay({
 					annotation.type === "figure" && "bg-transparent",
 					isSelected && "shadow-lg",
 				)}
+				style={{
+					opacity: motionState.opacity,
+					transform: `translateY(${motionState.translateY}px) scale(${motionState.scale})`,
+					transformOrigin: "center center",
+				}}
 			>
 				{renderContent()}
 			</div>

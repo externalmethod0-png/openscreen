@@ -1,25 +1,61 @@
 import type { ExportFormat, ExportQuality, GifFrameRate, GifSizePreset } from "@/lib/exporter";
+import { NO_BACKGROUND_WALLPAPER } from "@/lib/background";
+import {
+	normalizeAudioDuckingSettings,
+	normalizeAudioTrackMixSettings,
+} from "@/lib/audioMixing";
+import { DEFAULT_MOUSE_SPOTLIGHT_ENABLED } from "@/lib/mouseSpotlight";
 import type { ProjectMedia } from "@/lib/recordingSession";
 import { normalizeProjectMedia } from "@/lib/recordingSession";
 import { ASPECT_RATIOS, type AspectRatio } from "@/utils/aspectRatioUtils";
 import {
 	type AnnotationRegion,
+	type AudioDuckingSettings,
+	type AudioTrackMixSettings,
 	type CropRegion,
+	DEFAULT_AUDIO_DUCKING_SETTINGS,
+	DEFAULT_AUDIO_TRACK_MIX_SETTINGS,
+	DEFAULT_SAFE_ZONE_PRESET,
+	DEFAULT_SCREEN_FRAMING_MODE,
+	DEFAULT_SCREEN_POSITION,
 	DEFAULT_ANNOTATION_POSITION,
 	DEFAULT_ANNOTATION_SIZE,
+	DEFAULT_ANNOTATION_ANIMATION,
 	DEFAULT_ANNOTATION_STYLE,
+	clampPlaybackSpeed,
 	DEFAULT_CROP_REGION,
 	DEFAULT_FIGURE_DATA,
 	DEFAULT_PLAYBACK_SPEED,
+	DEFAULT_WEBCAM_BACKGROUND_MODE,
+	DEFAULT_WEBCAM_CUTOUT_BACKEND,
+	DEFAULT_WEBCAM_CUTOUT_BLUR_STRENGTH,
+	DEFAULT_WEBCAM_CUTOUT_FEATHER,
+	DEFAULT_WEBCAM_CUTOUT_THRESHOLD,
+	DEFAULT_WEBCAM_CONTENT_POSITION,
 	DEFAULT_WEBCAM_LAYOUT_PRESET,
 	DEFAULT_WEBCAM_MASK_SHAPE,
+	DEFAULT_WEBCAM_NOISE_REDUCTION,
 	DEFAULT_WEBCAM_POSITION,
+	DEFAULT_WEBCAM_SCALE,
+	DEFAULT_WEBCAM_SEGMENTATION_QUALITY,
+	DEFAULT_WEBCAM_STACK_POSITION,
 	DEFAULT_ZOOM_DEPTH,
+	clampWebcamCutoutBlurStrength,
+	clampWebcamCutoutFeather,
+	clampWebcamCutoutThreshold,
 	type SpeedRegion,
+	type ScreenFramingMode,
+	type ScreenPosition,
+	type SafeZonePreset,
 	type TrimRegion,
+	type WebcamBackgroundMode,
+	type WebcamContentPosition,
+	type WebcamCutoutBackend,
 	type WebcamLayoutPreset,
 	type WebcamMaskShape,
 	type WebcamPosition,
+	type WebcamSegmentationQuality,
+	type WebcamStackPosition,
 	type ZoomRegion,
 } from "./types";
 
@@ -36,9 +72,13 @@ export interface ProjectEditorState {
 	wallpaper: string;
 	shadowIntensity: number;
 	showBlur: boolean;
+	mouseSpotlightEnabled: boolean;
 	motionBlurAmount: number;
 	borderRadius: number;
 	padding: number;
+	screenFramingMode: ScreenFramingMode;
+	screenPosition: ScreenPosition;
+	safeZonePreset: SafeZonePreset;
 	cropRegion: CropRegion;
 	zoomRegions: ZoomRegion[];
 	trimRegions: TrimRegion[];
@@ -46,8 +86,25 @@ export interface ProjectEditorState {
 	annotationRegions: AnnotationRegion[];
 	aspectRatio: AspectRatio;
 	webcamLayoutPreset: WebcamLayoutPreset;
+	webcamBackgroundMode: WebcamBackgroundMode;
+	webcamCutoutBackend: WebcamCutoutBackend;
+	webcamBackgroundImagePath: string | null;
+	webcamBackgroundVideoPath: string | null;
+	webcamAiCutoutVideoPath: string | null;
+	webcamSegmentationModelPath: string | null;
 	webcamMaskShape: WebcamMaskShape;
 	webcamPosition: WebcamPosition | null;
+	webcamContentPosition: WebcamContentPosition;
+	webcamScale: number;
+	webcamNoiseReduction: number;
+	webcamCutoutThreshold: number;
+	webcamCutoutFeather: number;
+	webcamCutoutBlurStrength: number;
+	webcamSegmentationQuality: WebcamSegmentationQuality;
+	webcamStackPosition: WebcamStackPosition;
+	micAudio: AudioTrackMixSettings;
+	systemAudio: AudioTrackMixSettings;
+	audioDucking: AudioDuckingSettings;
 	exportQuality: ExportQuality;
 	exportFormat: ExportFormat;
 	gifFrameRate: GifFrameRate;
@@ -222,16 +279,9 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
 					const startMs = Math.max(0, Math.min(rawStart, rawEnd));
 					const endMs = Math.max(startMs + 1, rawEnd);
 
-					const speed =
-						region.speed === 0.25 ||
-						region.speed === 0.5 ||
-						region.speed === 0.75 ||
-						region.speed === 1.25 ||
-						region.speed === 1.5 ||
-						region.speed === 1.75 ||
-						region.speed === 2
-							? region.speed
-							: DEFAULT_PLAYBACK_SPEED;
+					const speed = isFiniteNumber(region.speed)
+						? clampPlaybackSpeed(region.speed)
+						: DEFAULT_PLAYBACK_SPEED;
 
 					return {
 						id: region.id,
@@ -304,6 +354,52 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
 									...region.figureData,
 								}
 							: undefined,
+						...(region.animation && typeof region.animation === "object"
+							? {
+									animation: {
+										enterPreset:
+											region.animation.enterPreset === "typewriter"
+												? "typewriter"
+												: DEFAULT_ANNOTATION_ANIMATION.enterPreset,
+										exitPreset:
+											region.animation.exitPreset === "keyboard-delete"
+												? "keyboard-delete"
+												: DEFAULT_ANNOTATION_ANIMATION.exitPreset,
+										enterDurationMs: clamp(
+											isFiniteNumber(region.animation.enterDurationMs)
+												? region.animation.enterDurationMs
+												: DEFAULT_ANNOTATION_ANIMATION.enterDurationMs,
+											0,
+											5000,
+										),
+										exitDurationMs: clamp(
+											isFiniteNumber(region.animation.exitDurationMs)
+												? region.animation.exitDurationMs
+												: DEFAULT_ANNOTATION_ANIMATION.exitDurationMs,
+											0,
+											5000,
+										),
+									},
+								}
+							: {}),
+						...(region.ctaBlock &&
+						typeof region.ctaBlock === "object" &&
+						(region.ctaBlock.service === "boosty" ||
+							region.ctaBlock.service === "telegram" ||
+							region.ctaBlock.service === "youtube" ||
+							region.ctaBlock.service === "tiktok" ||
+							region.ctaBlock.service === "instagram")
+							? {
+									ctaBlock: {
+										service: region.ctaBlock.service,
+										eyebrow:
+											typeof region.ctaBlock.eyebrow === "string"
+												? region.ctaBlock.eyebrow
+												: "",
+										variant: "social-pill",
+									},
+								}
+							: {}),
 					};
 				})
 		: [];
@@ -327,9 +423,13 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
 	const cropHeight = clamp(rawCropHeight, 0.01, 1 - cropY);
 
 	return {
-		wallpaper: typeof editor.wallpaper === "string" ? editor.wallpaper : WALLPAPER_PATHS[0],
+		wallpaper: NO_BACKGROUND_WALLPAPER,
 		shadowIntensity: typeof editor.shadowIntensity === "number" ? editor.shadowIntensity : 0,
 		showBlur: typeof editor.showBlur === "boolean" ? editor.showBlur : false,
+		mouseSpotlightEnabled:
+			typeof editor.mouseSpotlightEnabled === "boolean"
+				? editor.mouseSpotlightEnabled
+				: DEFAULT_MOUSE_SPOTLIGHT_ENABLED,
 		motionBlurAmount: isFiniteNumber(editor.motionBlurAmount)
 			? clamp(editor.motionBlurAmount, 0, 1)
 			: typeof (editor as { motionBlurEnabled?: unknown }).motionBlurEnabled === "boolean"
@@ -338,7 +438,27 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
 					: 0
 				: 0,
 		borderRadius: typeof editor.borderRadius === "number" ? editor.borderRadius : 0,
-		padding: isFiniteNumber(editor.padding) ? clamp(editor.padding, 0, 100) : 50,
+		padding: isFiniteNumber(editor.padding) ? clamp(editor.padding, 0, 100) : 0,
+		screenFramingMode:
+			editor.screenFramingMode === "cursor-follow"
+				? "cursor-follow"
+				: DEFAULT_SCREEN_FRAMING_MODE,
+		screenPosition:
+			editor.screenPosition &&
+			typeof editor.screenPosition === "object" &&
+			isFiniteNumber((editor.screenPosition as ScreenPosition).cx) &&
+			isFiniteNumber((editor.screenPosition as ScreenPosition).cy)
+				? {
+						cx: clamp((editor.screenPosition as ScreenPosition).cx, 0, 1),
+						cy: clamp((editor.screenPosition as ScreenPosition).cy, 0, 1),
+					}
+				: DEFAULT_SCREEN_POSITION,
+		safeZonePreset:
+			editor.safeZonePreset === "tiktok" ||
+			editor.safeZonePreset === "reels" ||
+			editor.safeZonePreset === "shorts"
+				? editor.safeZonePreset
+				: DEFAULT_SAFE_ZONE_PRESET,
 		cropRegion: {
 			x: cropX,
 			y: cropY,
@@ -350,12 +470,49 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
 		speedRegions: normalizedSpeedRegions,
 		annotationRegions: normalizedAnnotationRegions,
 		aspectRatio:
-			editor.aspectRatio && validAspectRatios.has(editor.aspectRatio) ? editor.aspectRatio : "16:9",
+			editor.aspectRatio && validAspectRatios.has(editor.aspectRatio)
+				? editor.aspectRatio
+				: "native",
 		webcamLayoutPreset:
 			editor.webcamLayoutPreset === "vertical-stack" ||
 			editor.webcamLayoutPreset === "picture-in-picture"
 				? editor.webcamLayoutPreset
 				: DEFAULT_WEBCAM_LAYOUT_PRESET,
+		webcamBackgroundMode:
+			editor.webcamBackgroundMode === "cutout" ||
+			editor.webcamBackgroundMode === "cutout-blur" ||
+			editor.webcamBackgroundMode === "cutout-image" ||
+			editor.webcamBackgroundMode === "cutout-video"
+				? editor.webcamBackgroundMode
+				: DEFAULT_WEBCAM_BACKGROUND_MODE,
+		webcamCutoutBackend:
+			editor.webcamCutoutBackend === "backgroundremover"
+				? "backgroundremover"
+				: DEFAULT_WEBCAM_CUTOUT_BACKEND,
+		webcamBackgroundImagePath:
+			typeof (editor as { webcamBackgroundImagePath?: unknown }).webcamBackgroundImagePath ===
+				"string" &&
+			(editor as { webcamBackgroundImagePath: string }).webcamBackgroundImagePath.trim()
+				? (editor as { webcamBackgroundImagePath: string }).webcamBackgroundImagePath.trim()
+				: null,
+		webcamBackgroundVideoPath:
+			typeof (editor as { webcamBackgroundVideoPath?: unknown }).webcamBackgroundVideoPath ===
+				"string" &&
+			(editor as { webcamBackgroundVideoPath: string }).webcamBackgroundVideoPath.trim()
+				? (editor as { webcamBackgroundVideoPath: string }).webcamBackgroundVideoPath.trim()
+				: null,
+		webcamAiCutoutVideoPath:
+			typeof (editor as { webcamAiCutoutVideoPath?: unknown }).webcamAiCutoutVideoPath ===
+				"string" &&
+			(editor as { webcamAiCutoutVideoPath: string }).webcamAiCutoutVideoPath.trim()
+				? (editor as { webcamAiCutoutVideoPath: string }).webcamAiCutoutVideoPath.trim()
+				: null,
+		webcamSegmentationModelPath:
+			typeof (editor as { webcamSegmentationModelPath?: unknown }).webcamSegmentationModelPath ===
+				"string" &&
+			(editor as { webcamSegmentationModelPath: string }).webcamSegmentationModelPath.trim()
+				? (editor as { webcamSegmentationModelPath: string }).webcamSegmentationModelPath.trim()
+				: null,
 		webcamMaskShape:
 			editor.webcamMaskShape === "rectangle" ||
 			editor.webcamMaskShape === "circle" ||
@@ -373,6 +530,68 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
 						cy: clamp((editor.webcamPosition as WebcamPosition).cy, 0, 1),
 					}
 				: DEFAULT_WEBCAM_POSITION,
+		webcamContentPosition:
+			editor.webcamContentPosition &&
+			typeof editor.webcamContentPosition === "object" &&
+			isFiniteNumber((editor.webcamContentPosition as WebcamContentPosition).cx) &&
+			isFiniteNumber((editor.webcamContentPosition as WebcamContentPosition).cy)
+				? {
+						cx: clamp((editor.webcamContentPosition as WebcamContentPosition).cx, 0, 1),
+						cy: clamp((editor.webcamContentPosition as WebcamContentPosition).cy, 0, 1),
+					}
+				: DEFAULT_WEBCAM_CONTENT_POSITION,
+		webcamScale: clamp(
+			isFiniteNumber((editor as { webcamScale?: unknown }).webcamScale)
+				? (editor as { webcamScale: number }).webcamScale
+				: DEFAULT_WEBCAM_SCALE,
+			1,
+			6,
+		),
+		webcamNoiseReduction: clamp(
+			isFiniteNumber((editor as { webcamNoiseReduction?: unknown }).webcamNoiseReduction)
+				? (editor as { webcamNoiseReduction: number }).webcamNoiseReduction
+				: DEFAULT_WEBCAM_NOISE_REDUCTION,
+			0,
+			100,
+		),
+		webcamCutoutThreshold: clampWebcamCutoutThreshold(
+			isFiniteNumber((editor as { webcamCutoutThreshold?: unknown }).webcamCutoutThreshold)
+				? (editor as { webcamCutoutThreshold: number }).webcamCutoutThreshold
+				: DEFAULT_WEBCAM_CUTOUT_THRESHOLD,
+		),
+		webcamCutoutFeather: clampWebcamCutoutFeather(
+			isFiniteNumber((editor as { webcamCutoutFeather?: unknown }).webcamCutoutFeather)
+				? (editor as { webcamCutoutFeather: number }).webcamCutoutFeather
+				: DEFAULT_WEBCAM_CUTOUT_FEATHER,
+		),
+		webcamCutoutBlurStrength: clampWebcamCutoutBlurStrength(
+			isFiniteNumber(
+				(editor as { webcamCutoutBlurStrength?: unknown }).webcamCutoutBlurStrength,
+			)
+				? (editor as { webcamCutoutBlurStrength: number }).webcamCutoutBlurStrength
+				: DEFAULT_WEBCAM_CUTOUT_BLUR_STRENGTH,
+		),
+		webcamSegmentationQuality:
+			editor.webcamSegmentationQuality === "fast" ||
+			editor.webcamSegmentationQuality === "high"
+				? editor.webcamSegmentationQuality
+				: DEFAULT_WEBCAM_SEGMENTATION_QUALITY,
+		webcamStackPosition:
+			editor.webcamStackPosition === "top" || editor.webcamStackPosition === "bottom"
+				? editor.webcamStackPosition
+				: DEFAULT_WEBCAM_STACK_POSITION,
+		micAudio: normalizeAudioTrackMixSettings(
+			(editor as { micAudio?: Partial<AudioTrackMixSettings> }).micAudio ??
+				DEFAULT_AUDIO_TRACK_MIX_SETTINGS,
+		),
+		systemAudio: normalizeAudioTrackMixSettings(
+			(editor as { systemAudio?: Partial<AudioTrackMixSettings> }).systemAudio ??
+				DEFAULT_AUDIO_TRACK_MIX_SETTINGS,
+		),
+		audioDucking: normalizeAudioDuckingSettings(
+			(editor as { audioDucking?: Partial<AudioDuckingSettings> }).audioDucking ??
+				DEFAULT_AUDIO_DUCKING_SETTINGS,
+		),
 		exportQuality:
 			editor.exportQuality === "medium" || editor.exportQuality === "source"
 				? editor.exportQuality

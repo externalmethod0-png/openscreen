@@ -1,20 +1,46 @@
 import { useCallback, useRef, useState } from "react";
 import type {
 	AnnotationRegion,
+	AudioDuckingSettings,
+	AudioTrackMixSettings,
 	CropRegion,
+	SafeZonePreset,
 	SpeedRegion,
+	ScreenFramingMode,
+	ScreenPosition,
 	TrimRegion,
+	WebcamBackgroundMode,
+	WebcamContentPosition,
 	WebcamLayoutPreset,
 	WebcamMaskShape,
 	WebcamPosition,
+	WebcamSegmentationQuality,
+	WebcamStackPosition,
 	ZoomRegion,
 } from "@/components/video-editor/types";
 import {
 	DEFAULT_CROP_REGION,
+	DEFAULT_AUDIO_DUCKING_SETTINGS,
+	DEFAULT_AUDIO_TRACK_MIX_SETTINGS,
+	DEFAULT_SCREEN_FRAMING_MODE,
+	DEFAULT_SAFE_ZONE_PRESET,
+	DEFAULT_SCREEN_POSITION,
+	DEFAULT_WEBCAM_BACKGROUND_MODE,
+	DEFAULT_WEBCAM_CUTOUT_BACKEND,
+	DEFAULT_WEBCAM_CUTOUT_BLUR_STRENGTH,
+	DEFAULT_WEBCAM_CUTOUT_FEATHER,
+	DEFAULT_WEBCAM_CUTOUT_THRESHOLD,
+	DEFAULT_WEBCAM_CONTENT_POSITION,
 	DEFAULT_WEBCAM_LAYOUT_PRESET,
 	DEFAULT_WEBCAM_MASK_SHAPE,
+	DEFAULT_WEBCAM_NOISE_REDUCTION,
 	DEFAULT_WEBCAM_POSITION,
+	DEFAULT_WEBCAM_SCALE,
+	DEFAULT_WEBCAM_SEGMENTATION_QUALITY,
+	DEFAULT_WEBCAM_STACK_POSITION,
 } from "@/components/video-editor/types";
+import { DEFAULT_MOUSE_SPOTLIGHT_ENABLED } from "@/lib/mouseSpotlight";
+import { NO_BACKGROUND_WALLPAPER } from "@/lib/background";
 import type { AspectRatio } from "@/utils/aspectRatioUtils";
 
 // Undoable state — selection IDs are intentionally excluded (undoing a
@@ -28,13 +54,34 @@ export interface EditorState {
 	wallpaper: string;
 	shadowIntensity: number;
 	showBlur: boolean;
+	mouseSpotlightEnabled: boolean;
 	motionBlurAmount: number;
 	borderRadius: number;
 	padding: number;
+	screenFramingMode: ScreenFramingMode;
+	screenPosition: ScreenPosition;
+	safeZonePreset: SafeZonePreset;
 	aspectRatio: AspectRatio;
 	webcamLayoutPreset: WebcamLayoutPreset;
+	webcamBackgroundMode: WebcamBackgroundMode;
+	webcamCutoutBackend: import("@/components/video-editor/types").WebcamCutoutBackend;
+	webcamBackgroundImagePath: string | null;
+	webcamBackgroundVideoPath: string | null;
+	webcamAiCutoutVideoPath: string | null;
+	webcamSegmentationModelPath: string | null;
 	webcamMaskShape: WebcamMaskShape;
 	webcamPosition: WebcamPosition | null;
+	webcamContentPosition: WebcamContentPosition;
+	webcamScale: number;
+	webcamNoiseReduction: number;
+	webcamCutoutThreshold: number;
+	webcamCutoutFeather: number;
+	webcamCutoutBlurStrength: number;
+	webcamSegmentationQuality: WebcamSegmentationQuality;
+	webcamStackPosition: WebcamStackPosition;
+	micAudio: AudioTrackMixSettings;
+	systemAudio: AudioTrackMixSettings;
+	audioDucking: AudioDuckingSettings;
 }
 
 export const INITIAL_EDITOR_STATE: EditorState = {
@@ -43,16 +90,51 @@ export const INITIAL_EDITOR_STATE: EditorState = {
 	speedRegions: [],
 	annotationRegions: [],
 	cropRegion: DEFAULT_CROP_REGION,
-	wallpaper: "/wallpapers/wallpaper1.jpg",
+	wallpaper: NO_BACKGROUND_WALLPAPER,
 	shadowIntensity: 0,
 	showBlur: false,
+	mouseSpotlightEnabled: DEFAULT_MOUSE_SPOTLIGHT_ENABLED,
 	motionBlurAmount: 0,
 	borderRadius: 0,
-	padding: 50,
-	aspectRatio: "16:9",
+	padding: 0,
+	screenFramingMode: DEFAULT_SCREEN_FRAMING_MODE,
+	screenPosition: DEFAULT_SCREEN_POSITION,
+	safeZonePreset: DEFAULT_SAFE_ZONE_PRESET,
+	aspectRatio: "native",
 	webcamLayoutPreset: DEFAULT_WEBCAM_LAYOUT_PRESET,
+	webcamBackgroundMode: DEFAULT_WEBCAM_BACKGROUND_MODE,
+	webcamCutoutBackend: DEFAULT_WEBCAM_CUTOUT_BACKEND,
+	webcamBackgroundImagePath: null,
+	webcamBackgroundVideoPath: null,
+	webcamAiCutoutVideoPath: null,
+	webcamSegmentationModelPath: null,
 	webcamMaskShape: DEFAULT_WEBCAM_MASK_SHAPE,
 	webcamPosition: DEFAULT_WEBCAM_POSITION,
+	webcamContentPosition: DEFAULT_WEBCAM_CONTENT_POSITION,
+	webcamScale: DEFAULT_WEBCAM_SCALE,
+	webcamNoiseReduction: DEFAULT_WEBCAM_NOISE_REDUCTION,
+	webcamCutoutThreshold: DEFAULT_WEBCAM_CUTOUT_THRESHOLD,
+	webcamCutoutFeather: DEFAULT_WEBCAM_CUTOUT_FEATHER,
+	webcamCutoutBlurStrength: DEFAULT_WEBCAM_CUTOUT_BLUR_STRENGTH,
+	webcamSegmentationQuality: DEFAULT_WEBCAM_SEGMENTATION_QUALITY,
+	webcamStackPosition: DEFAULT_WEBCAM_STACK_POSITION,
+	micAudio: {
+		...DEFAULT_AUDIO_TRACK_MIX_SETTINGS,
+		automationPoints: [],
+		pluginChain: {
+			...DEFAULT_AUDIO_TRACK_MIX_SETTINGS.pluginChain,
+			plugins: [],
+		},
+	},
+	systemAudio: {
+		...DEFAULT_AUDIO_TRACK_MIX_SETTINGS,
+		automationPoints: [],
+		pluginChain: {
+			...DEFAULT_AUDIO_TRACK_MIX_SETTINGS.pluginChain,
+			plugins: [],
+		},
+	},
+	audioDucking: { ...DEFAULT_AUDIO_DUCKING_SETTINGS },
 };
 
 type StateUpdate = Partial<EditorState> | ((prev: EditorState) => Partial<EditorState>);
@@ -103,6 +185,11 @@ export function useEditorHistory(initial: EditorState = INITIAL_EDITOR_STATE) {
 		dirtyRef.current = false;
 	}, []);
 
+	const resetState = useCallback((nextState: EditorState) => {
+		dirtyRef.current = false;
+		setHistory({ past: [], present: nextState, future: [] });
+	}, []);
+
 	const undo = useCallback(() => {
 		setHistory((prev) => {
 			if (!prev.past.length) return prev;
@@ -130,6 +217,7 @@ export function useEditorHistory(initial: EditorState = INITIAL_EDITOR_STATE) {
 		pushState,
 		updateState,
 		commitState,
+		resetState,
 		undo,
 		redo,
 		canUndo: history.past.length > 0,

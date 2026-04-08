@@ -21,7 +21,10 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useScopedT } from "@/contexts/I18nContext";
+import type { AudioWaveformOverview } from "@/lib/audioWaveform";
+import type { SilenceRegion } from "@/lib/silenceDetection";
 import { useShortcuts } from "@/contexts/ShortcutsContext";
+import { isGeneratedSubtitleAnnotation } from "@/lib/subtitles";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { ASPECT_RATIOS, type AspectRatio, getAspectRatioLabel } from "@/utils/aspectRatioUtils";
@@ -29,26 +32,30 @@ import { formatShortcut } from "@/utils/platformUtils";
 import { TutorialHelp } from "../TutorialHelp";
 import type {
 	AnnotationRegion,
+	AudioAutomationPoint,
+	AudioTrackId,
 	CursorTelemetryPoint,
 	SpeedRegion,
 	TrimRegion,
+	ZoomFocusMode,
 	ZoomFocus,
 	ZoomRegion,
 } from "../types";
+import { generateAutoZoomSuggestions } from "./autoZoomSuggestions";
 import Item from "./Item";
 import KeyframeMarkers from "./KeyframeMarkers";
 import Row from "./Row";
 import TimelineWrapper from "./TimelineWrapper";
-import { detectZoomDwellCandidates, normalizeCursorTelemetry } from "./zoomSuggestionUtils";
 
 const ZOOM_ROW_ID = "row-zoom";
 const TRIM_ROW_ID = "row-trim";
-const ANNOTATION_ROW_ID = "row-annotation";
+const SUBTITLE_ROW_ID = "row-subtitle";
+const OVERLAY_ROW_ID = "row-overlay";
 const SPEED_ROW_ID = "row-speed";
+const MIC_AUDIO_ROW_ID = "row-audio-mic";
+const SYSTEM_AUDIO_ROW_ID = "row-audio-system";
 const FALLBACK_RANGE_MS = 1000;
 const TARGET_MARKER_COUNT = 12;
-const SUGGESTION_SPACING_MS = 1800;
-
 interface TimelineEditorProps {
 	videoDuration: number;
 	currentTime: number;
@@ -79,6 +86,25 @@ interface TimelineEditorProps {
 	onSpeedDelete?: (id: string) => void;
 	selectedSpeedId?: string | null;
 	onSelectSpeed?: (id: string | null) => void;
+	hasMicAudio?: boolean;
+	hasSystemAudio?: boolean;
+	micAutomationPoints?: AudioAutomationPoint[];
+	systemAutomationPoints?: AudioAutomationPoint[];
+	micWaveform?: AudioWaveformOverview | null;
+	systemWaveform?: AudioWaveformOverview | null;
+	micWaveformLoading?: boolean;
+	systemWaveformLoading?: boolean;
+	micSilenceRegions?: SilenceRegion[];
+	systemSilenceRegions?: SilenceRegion[];
+	selectedAudioTrackId?: AudioTrackId | null;
+	onSelectAudioTrack?: (trackId: AudioTrackId | null) => void;
+	onAudioAutomationPointChange?: (
+		trackId: AudioTrackId,
+		pointId: string,
+		patch: Partial<AudioAutomationPoint>,
+	) => void;
+	onAudioAutomationPointAdd?: (trackId: AudioTrackId, timeMs: number, gain: number) => void;
+	onAudioAutomationPointDelete?: (trackId: AudioTrackId, pointId: string) => void;
 	aspectRatio: AspectRatio;
 	onAspectRatioChange: (aspectRatio: AspectRatio) => void;
 }
@@ -96,7 +122,7 @@ interface TimelineRenderItem {
 	label: string;
 	zoomDepth?: number;
 	speedValue?: number;
-	variant: "zoom" | "trim" | "annotation" | "speed";
+	variant: "zoom" | "trim" | "subtitle" | "overlay" | "speed";
 }
 
 const SCALE_CANDIDATES = [
@@ -118,6 +144,10 @@ const SCALE_CANDIDATES = [
 	{ intervalSeconds: 1800, gridSeconds: 180 },
 	{ intervalSeconds: 3600, gridSeconds: 300 },
 ];
+
+function clamp(value: number, min: number, max: number) {
+	return Math.min(max, Math.max(min, value));
+}
 
 /**
  * Picks the best axis interval for the currently visible time range.
@@ -395,6 +425,299 @@ function PlaybackCursor({
 	);
 }
 
+function AudioAutomationLane({
+	trackId,
+	points,
+	waveform,
+	waveformLoading,
+	silenceRegions = [],
+	selected,
+	onSelect,
+	onPointChange,
+	onPointAdd,
+	onPointDelete,
+}: {
+	trackId: AudioTrackId;
+	points: AudioAutomationPoint[];
+	waveform?: AudioWaveformOverview | null;
+	waveformLoading?: boolean;
+	silenceRegions?: SilenceRegion[];
+	selected: boolean;
+	onSelect?: (trackId: AudioTrackId) => void;
+	onPointChange?: (trackId: AudioTrackId, pointId: string, patch: Partial<AudioAutomationPoint>) => void;
+	onPointAdd?: (trackId: AudioTrackId, timeMs: number, gain: number) => void;
+	onPointDelete?: (trackId: AudioTrackId, pointId: string) => void;
+}) {
+	const { sidebarWidth, range, valueToPixels, pixelsToValue } = useTimelineContext();
+	const laneRef = useRef<HTMLDivElement | null>(null);
+	const [draggingPointId, setDraggingPointId] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!draggingPointId) return;
+
+		const handleMouseMove = (event: MouseEvent) => {
+			if (!laneRef.current || !onPointChange) return;
+			const rect = laneRef.current.getBoundingClientRect();
+			const x = Math.max(0, event.clientX - rect.left - sidebarWidth);
+			const y = clamp(event.clientY - rect.top, 0, rect.height);
+			const timeMs = Math.max(0, Math.round(range.start + pixelsToValue(x)));
+			const gain = clamp(2 - (y / Math.max(rect.height, 1)) * 2, 0, 2);
+			onPointChange(trackId, draggingPointId, { timeMs, gain });
+		};
+
+		const handleMouseUp = () => {
+			setDraggingPointId(null);
+			document.body.style.cursor = "";
+		};
+
+		window.addEventListener("mousemove", handleMouseMove);
+		window.addEventListener("mouseup", handleMouseUp);
+		document.body.style.cursor = "grabbing";
+		return () => {
+			window.removeEventListener("mousemove", handleMouseMove);
+			window.removeEventListener("mouseup", handleMouseUp);
+			document.body.style.cursor = "";
+		};
+	}, [draggingPointId, onPointChange, pixelsToValue, range.start, sidebarWidth, trackId]);
+
+	const sortedPoints = useMemo(() => [...points].sort((a, b) => a.timeMs - b.timeMs), [points]);
+	const visiblePoints = sortedPoints.filter(
+		(point) => point.timeMs >= range.start && point.timeMs <= range.end,
+	);
+	const visibleSilenceRegions = useMemo(() => {
+		if (silenceRegions.length === 0) {
+			return [];
+		}
+
+		return silenceRegions
+			.filter((region) => region.endMs >= range.start && region.startMs <= range.end)
+			.map((region) => {
+				const startMs = Math.max(range.start, region.startMs);
+				const endMs = Math.min(range.end, region.endMs);
+				const startX = valueToPixels(startMs - range.start);
+				const endX = valueToPixels(endMs - range.start);
+				return {
+					...region,
+					x: startX,
+					width: Math.max(2, endX - startX),
+				};
+			});
+	}, [range.end, range.start, silenceRegions, valueToPixels]);
+
+	const linePath = useMemo(() => {
+		if (visiblePoints.length === 0) {
+			return "";
+		}
+
+		return visiblePoints
+			.map((point, index) => {
+				const x = valueToPixels(point.timeMs - range.start);
+				const y = 36 - clamp(point.gain, 0, 2) * 18;
+				return `${index === 0 ? "M" : "L"} ${x} ${y}`;
+			})
+			.join(" ");
+	}, [range.start, valueToPixels, visiblePoints]);
+
+	const waveformBars = useMemo(() => {
+		if (!waveform || waveform.peakEnvelope.length === 0) {
+			return [];
+		}
+
+		const startIndex = Math.max(0, Math.floor(range.start / waveform.bucketDurationMs));
+		const endIndex = Math.min(
+			waveform.peakEnvelope.length - 1,
+			Math.ceil(range.end / waveform.bucketDurationMs),
+		);
+		const rawBars = [];
+
+		for (let index = startIndex; index <= endIndex; index += 1) {
+			const barStartMs = index * waveform.bucketDurationMs;
+			const barEndMs = Math.min(waveform.durationMs, barStartMs + waveform.bucketDurationMs);
+			const left = valueToPixels(barStartMs - range.start);
+			const right = valueToPixels(barEndMs - range.start);
+			rawBars.push({
+				index,
+				x: left,
+				width: Math.max(1, right - left),
+				peak: waveform.peakEnvelope[index] ?? 0,
+				rms: waveform.rmsEnvelope[index] ?? 0,
+				speech: waveform.speechActivity[index] ?? false,
+			});
+		}
+
+		const maxVisibleBars = 900;
+		const step = Math.max(1, Math.ceil(rawBars.length / maxVisibleBars));
+		if (step === 1) {
+			return rawBars;
+		}
+
+		const condensedBars = [];
+		for (let start = 0; start < rawBars.length; start += step) {
+			const slice = rawBars.slice(start, start + step);
+			const first = slice[0];
+			const last = slice[slice.length - 1];
+			condensedBars.push({
+				index: first.index,
+				x: first.x,
+				width: Math.max(1, last.x + last.width - first.x),
+				peak: Math.max(...slice.map((bar) => bar.peak)),
+				rms: Math.max(...slice.map((bar) => bar.rms)),
+				speech: slice.some((bar) => bar.speech),
+			});
+		}
+
+		return condensedBars;
+	}, [range.end, range.start, valueToPixels, waveform]);
+
+	const accentColor = trackId === "mic" ? "#34B27B" : "#60A5FA";
+	const selectedAccentColor = trackId === "mic" ? "#34B27B" : "#38BDF8";
+
+	return (
+		<div
+			ref={laneRef}
+			className={cn(
+				"relative h-11 w-full overflow-hidden",
+				selected
+					? trackId === "mic"
+						? "bg-[#34B27B]/[0.06]"
+						: "bg-sky-400/[0.06]"
+					: "bg-white/[0.015]",
+			)}
+			onClick={(event) => {
+				event.stopPropagation();
+				onSelect?.(trackId);
+			}}
+			onDoubleClick={(event) => {
+				if (!laneRef.current || !onPointAdd) return;
+				event.stopPropagation();
+				onSelect?.(trackId);
+				const rect = laneRef.current.getBoundingClientRect();
+				const x = Math.max(0, event.clientX - rect.left - sidebarWidth);
+				const y = clamp(event.clientY - rect.top, 0, rect.height);
+				const timeMs = Math.max(0, Math.round(range.start + pixelsToValue(x)));
+				const gain = clamp(2 - (y / Math.max(rect.height, 1)) * 2, 0, 2);
+				onPointAdd(trackId, timeMs, gain);
+			}}
+		>
+			{visibleSilenceRegions.map((region, index) => (
+				<div
+					key={`${trackId}-silence-${index}-${region.startMs}`}
+					className={cn(
+						"absolute top-0 bottom-0 rounded-sm border border-dashed pointer-events-none",
+						trackId === "mic"
+							? "bg-amber-300/[0.06] border-amber-300/20"
+							: "bg-sky-300/[0.06] border-sky-300/20",
+					)}
+					style={{
+						left: `${region.x}px`,
+						width: `${region.width}px`,
+					}}
+				/>
+			))}
+			{waveformBars.length > 0 && (
+				<svg className="absolute inset-0 h-full w-full pointer-events-none">
+					{waveformBars.map((bar) =>
+						bar.speech ? (
+							<rect
+								key={`speech-${bar.index}`}
+								x={bar.x}
+								y={0}
+								width={bar.width}
+								height={44}
+								fill={accentColor}
+								opacity={selected ? 0.12 : 0.07}
+							/>
+						) : null,
+					)}
+					{waveformBars.map((bar) => {
+						const peakHalfHeight = Math.max(1, bar.peak * 18);
+						const rmsHalfHeight = Math.max(0.75, bar.rms * 13);
+						return (
+							<g key={`wave-${bar.index}`}>
+								<rect
+									x={bar.x}
+									y={22 - peakHalfHeight}
+									width={bar.width}
+									height={peakHalfHeight * 2}
+									rx={Math.min(1.5, bar.width / 2)}
+									fill={selected ? selectedAccentColor : accentColor}
+									opacity={selected ? 0.16 : 0.1}
+								/>
+								<rect
+									x={bar.x}
+									y={22 - rmsHalfHeight}
+									width={bar.width}
+									height={rmsHalfHeight * 2}
+									rx={Math.min(1.5, bar.width / 2)}
+									fill={selected ? selectedAccentColor : accentColor}
+									opacity={selected ? 0.32 : 0.2}
+								/>
+							</g>
+						);
+					})}
+				</svg>
+			)}
+			<div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/10" />
+			<div className="absolute right-2 top-1 text-[9px] font-mono text-slate-500">
+				0x .. 2x
+			</div>
+			{waveformLoading && !waveform && (
+				<div className="absolute left-10 top-1 text-[9px] font-medium uppercase tracking-[0.18em] text-slate-500">
+					Analyzing waveform…
+				</div>
+			)}
+			{visiblePoints.length === 0 &&
+				!waveformLoading &&
+				!waveform &&
+				visibleSilenceRegions.length === 0 && (
+				<div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+					<span className="text-[10px] text-white/20">Double-click to add automation points</span>
+				</div>
+			)}
+			<svg className="absolute inset-0 h-full w-full pointer-events-none">
+				{linePath ? (
+					<path
+						d={linePath}
+						fill="none"
+						stroke={selected ? "#34B27B" : "rgba(148,163,184,0.75)"}
+						strokeWidth="2"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					/>
+				) : null}
+			</svg>
+			{visiblePoints.map((point) => {
+				const x = valueToPixels(point.timeMs - range.start);
+				const y = 36 - clamp(point.gain, 0, 2) * 18;
+				return (
+					<button
+						key={point.id}
+						type="button"
+						className={cn(
+							"absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border",
+							selected
+								? "bg-[#34B27B] border-[#34B27B] shadow-[0_0_0_4px_rgba(52,178,123,0.12)]"
+								: "bg-slate-300 border-slate-300",
+						)}
+						style={{ left: x, top: y }}
+						onMouseDown={(event) => {
+							event.stopPropagation();
+							onSelect?.(trackId);
+							setDraggingPointId(point.id);
+						}}
+						onContextMenu={(event) => {
+							event.preventDefault();
+							event.stopPropagation();
+							onPointDelete?.(trackId, point.id);
+						}}
+						title={`${Math.round(point.timeMs)}ms | ${point.gain.toFixed(2)}x`}
+					/>
+				);
+			})}
+		</div>
+	);
+}
+
 function TimelineAxis({
 	videoDurationMs,
 	currentTimeMs,
@@ -526,6 +849,21 @@ function Timeline({
 	onSelectTrim,
 	onSelectAnnotation,
 	onSelectSpeed,
+	hasMicAudio = false,
+	hasSystemAudio = false,
+	micAutomationPoints = [],
+	systemAutomationPoints = [],
+	micWaveform = null,
+	systemWaveform = null,
+	micWaveformLoading = false,
+	systemWaveformLoading = false,
+	micSilenceRegions = [],
+	systemSilenceRegions = [],
+	selectedAudioTrackId,
+	onSelectAudioTrack,
+	onAudioAutomationPointChange,
+	onAudioAutomationPointAdd,
+	onAudioAutomationPointDelete,
 	selectedZoomId,
 	selectedTrimId,
 	selectedAnnotationId,
@@ -541,6 +879,25 @@ function Timeline({
 	onSelectTrim?: (id: string | null) => void;
 	onSelectAnnotation?: (id: string | null) => void;
 	onSelectSpeed?: (id: string | null) => void;
+	hasMicAudio?: boolean;
+	hasSystemAudio?: boolean;
+	micAutomationPoints?: AudioAutomationPoint[];
+	systemAutomationPoints?: AudioAutomationPoint[];
+	micWaveform?: AudioWaveformOverview | null;
+	systemWaveform?: AudioWaveformOverview | null;
+	micWaveformLoading?: boolean;
+	systemWaveformLoading?: boolean;
+	micSilenceRegions?: SilenceRegion[];
+	systemSilenceRegions?: SilenceRegion[];
+	selectedAudioTrackId?: AudioTrackId | null;
+	onSelectAudioTrack?: (trackId: AudioTrackId | null) => void;
+	onAudioAutomationPointChange?: (
+		trackId: AudioTrackId,
+		pointId: string,
+		patch: Partial<AudioAutomationPoint>,
+	) => void;
+	onAudioAutomationPointAdd?: (trackId: AudioTrackId, timeMs: number, gain: number) => void;
+	onAudioAutomationPointDelete?: (trackId: AudioTrackId, pointId: string) => void;
 	selectedZoomId: string | null;
 	selectedTrimId?: string | null;
 	selectedAnnotationId?: string | null;
@@ -636,14 +993,15 @@ function Timeline({
 
 	const zoomItems = items.filter((item) => item.rowId === ZOOM_ROW_ID);
 	const trimItems = items.filter((item) => item.rowId === TRIM_ROW_ID);
-	const annotationItems = items.filter((item) => item.rowId === ANNOTATION_ROW_ID);
+	const subtitleItems = items.filter((item) => item.rowId === SUBTITLE_ROW_ID);
+	const overlayItems = items.filter((item) => item.rowId === OVERLAY_ROW_ID);
 	const speedItems = items.filter((item) => item.rowId === SPEED_ROW_ID);
 
 	return (
 		<div
 			ref={setRefs}
 			style={style}
-			className="select-none bg-[#09090b] min-h-[140px] relative cursor-pointer group"
+			className="select-none bg-[#09090b] min-h-[140px] min-w-full relative cursor-pointer group"
 			onClick={handleTimelineClick}
 			onWheel={handleTimelineWheel}
 		>
@@ -692,11 +1050,13 @@ function Timeline({
 			</Row>
 
 			<Row
-				id={ANNOTATION_ROW_ID}
-				isEmpty={annotationItems.length === 0}
-				hint={t("hints.pressAnnotation")}
+				id={SUBTITLE_ROW_ID}
+				label={t("rows.subtitles")}
+				labelColor="#B4A046"
+				isEmpty={subtitleItems.length === 0}
+				hint={t("hints.generatedSubtitles")}
 			>
-				{annotationItems.map((item) => (
+				{subtitleItems.map((item) => (
 					<Item
 						id={item.id}
 						key={item.id}
@@ -704,7 +1064,29 @@ function Timeline({
 						span={item.span}
 						isSelected={item.id === selectedAnnotationId}
 						onSelect={() => onSelectAnnotation?.(item.id)}
-						variant="annotation"
+						variant="subtitle"
+					>
+						{item.label}
+					</Item>
+				))}
+			</Row>
+
+			<Row
+				id={OVERLAY_ROW_ID}
+				label={t("rows.overlays")}
+				labelColor="#60A5FA"
+				isEmpty={overlayItems.length === 0}
+				hint={t("hints.pressAnnotation")}
+			>
+				{overlayItems.map((item) => (
+					<Item
+						id={item.id}
+						key={item.id}
+						rowId={item.rowId}
+						span={item.span}
+						isSelected={item.id === selectedAnnotationId}
+						onSelect={() => onSelectAnnotation?.(item.id)}
+						variant="overlay"
 					>
 						{item.label}
 					</Item>
@@ -727,6 +1109,76 @@ function Timeline({
 					</Item>
 				))}
 			</Row>
+
+			{hasMicAudio && (
+				<Row
+					id={MIC_AUDIO_ROW_ID}
+					label="MIC"
+					labelColor={selectedAudioTrackId === "mic" ? "#34B27B" : "#64748b"}
+					hint={
+						micAutomationPoints.length === 0 &&
+						!micWaveform &&
+						!micWaveformLoading &&
+						micSilenceRegions.length === 0
+							? "Double-click to add mic automation"
+							: undefined
+					}
+					isEmpty={
+						micAutomationPoints.length === 0 &&
+						!micWaveform &&
+						!micWaveformLoading &&
+						micSilenceRegions.length === 0
+					}
+				>
+					<AudioAutomationLane
+						trackId="mic"
+						points={micAutomationPoints}
+						waveform={micWaveform}
+						waveformLoading={micWaveformLoading}
+						silenceRegions={micSilenceRegions}
+						selected={selectedAudioTrackId === "mic"}
+						onSelect={onSelectAudioTrack}
+						onPointChange={onAudioAutomationPointChange}
+						onPointAdd={onAudioAutomationPointAdd}
+						onPointDelete={onAudioAutomationPointDelete}
+					/>
+				</Row>
+			)}
+
+			{hasSystemAudio && (
+				<Row
+					id={SYSTEM_AUDIO_ROW_ID}
+					label="SYS"
+					labelColor={selectedAudioTrackId === "system" ? "#34B27B" : "#64748b"}
+					hint={
+						systemAutomationPoints.length === 0 &&
+						!systemWaveform &&
+						!systemWaveformLoading &&
+						systemSilenceRegions.length === 0
+							? "Double-click to add system automation"
+							: undefined
+					}
+					isEmpty={
+						systemAutomationPoints.length === 0 &&
+						!systemWaveform &&
+						!systemWaveformLoading &&
+						systemSilenceRegions.length === 0
+					}
+				>
+					<AudioAutomationLane
+						trackId="system"
+						points={systemAutomationPoints}
+						waveform={systemWaveform}
+						waveformLoading={systemWaveformLoading}
+						silenceRegions={systemSilenceRegions}
+						selected={selectedAudioTrackId === "system"}
+						onSelect={onSelectAudioTrack}
+						onPointChange={onAudioAutomationPointChange}
+						onPointAdd={onAudioAutomationPointAdd}
+						onPointDelete={onAudioAutomationPointDelete}
+					/>
+				</Row>
+			)}
 		</div>
 	);
 }
@@ -761,6 +1213,21 @@ export default function TimelineEditor({
 	onSpeedDelete,
 	selectedSpeedId,
 	onSelectSpeed,
+	hasMicAudio = false,
+	hasSystemAudio = false,
+	micAutomationPoints = [],
+	systemAutomationPoints = [],
+	micWaveform = null,
+	systemWaveform = null,
+	micWaveformLoading = false,
+	systemWaveformLoading = false,
+	micSilenceRegions = [],
+	systemSilenceRegions = [],
+	selectedAudioTrackId = null,
+	onSelectAudioTrack,
+	onAudioAutomationPointChange,
+	onAudioAutomationPointAdd,
+	onAudioAutomationPointDelete,
 	aspectRatio,
 	onAspectRatioChange,
 }: TimelineEditorProps) {
@@ -1001,70 +1468,46 @@ export default function TimelineEditor({
 			return;
 		}
 
-		const reservedSpans = [...zoomRegions]
-			.map((region) => ({ start: region.startMs, end: region.endMs }))
-			.sort((a, b) => a.start - b.start);
+		const { suggestions, reason } = generateAutoZoomSuggestions({
+			totalMs,
+			cursorTelemetry,
+			existingZoomRegions: zoomRegions,
+			defaultDurationMs: defaultDuration,
+			focusMode: "manual" satisfies ZoomFocusMode,
+		});
 
-		const normalizedSamples = normalizeCursorTelemetry(cursorTelemetry, totalMs);
-
-		if (normalizedSamples.length < 2) {
+		if (reason === "no-usable-telemetry") {
 			toast.info(t("errors.noUsableTelemetry"), {
 				description: t("errors.noUsableTelemetryDescription"),
 			});
 			return;
 		}
 
-		const dwellCandidates = detectZoomDwellCandidates(normalizedSamples);
-
-		if (dwellCandidates.length === 0) {
+		if (reason === "no-dwell") {
 			toast.info(t("errors.noDwellMoments"), {
 				description: t("errors.noDwellMomentsDescription"),
 			});
 			return;
 		}
 
-		const sortedCandidates = [...dwellCandidates].sort((a, b) => b.strength - a.strength);
-		const acceptedCenters: number[] = [];
-
-		let addedCount = 0;
-
-		sortedCandidates.forEach((candidate) => {
-			const tooCloseToAccepted = acceptedCenters.some(
-				(center) => Math.abs(center - candidate.centerTimeMs) < SUGGESTION_SPACING_MS,
-			);
-
-			if (tooCloseToAccepted) {
-				return;
-			}
-
-			const centeredStart = Math.round(candidate.centerTimeMs - defaultDuration / 2);
-			const candidateStart = Math.max(0, Math.min(centeredStart, totalMs - defaultDuration));
-			const candidateEnd = candidateStart + defaultDuration;
-			const hasOverlap = reservedSpans.some(
-				(span) => candidateEnd > span.start && candidateStart < span.end,
-			);
-
-			if (hasOverlap) {
-				return;
-			}
-
-			reservedSpans.push({ start: candidateStart, end: candidateEnd });
-			acceptedCenters.push(candidate.centerTimeMs);
-			onZoomSuggested({ start: candidateStart, end: candidateEnd }, candidate.focus);
-			addedCount += 1;
-		});
-
-		if (addedCount === 0) {
+		if (reason === "no-slots") {
 			toast.info(t("errors.noAutoZoomSlots"), {
 				description: t("errors.noAutoZoomSlotsDescription"),
 			});
 			return;
 		}
 
+		suggestions.forEach((suggestion) => {
+			onZoomSuggested(
+				{ start: suggestion.startMs, end: suggestion.endMs },
+				suggestion.focus,
+			);
+		});
+
 		toast.success(
-			addedCount === 1
-				? t("success.addedZoomSuggestions", { count: String(addedCount) })
-				: t("success.addedZoomSuggestionsPlural", { count: String(addedCount) }),
+			suggestions.length === 1
+				? t("success.addedZoomSuggestions", { count: String(suggestions.length) })
+				: t("success.addedZoomSuggestionsPlural", { count: String(suggestions.length) }),
 		);
 	}, [
 		videoDuration,
@@ -1283,24 +1726,25 @@ export default function TimelineEditor({
 		}));
 
 		const annotations: TimelineRenderItem[] = annotationRegions.map((region) => {
+			const isSubtitle = isGeneratedSubtitleAnnotation(region.id);
 			let label: string;
 
 			if (region.type === "text") {
 				// Show text preview
-				const preview = region.content.trim() || t("labels.emptyText");
+				const preview = (region.textContent ?? region.content).trim() || t("labels.emptyText");
 				label = preview.length > 20 ? `${preview.substring(0, 20)}...` : preview;
 			} else if (region.type === "image") {
 				label = t("labels.imageItem");
 			} else {
-				label = t("labels.annotationItem");
+				label = isSubtitle ? t("labels.subtitleItem") : t("labels.annotationItem");
 			}
 
 			return {
 				id: region.id,
-				rowId: ANNOTATION_ROW_ID,
+				rowId: isSubtitle ? SUBTITLE_ROW_ID : OVERLAY_ROW_ID,
 				span: { start: region.startMs, end: region.endMs },
 				label,
-				variant: "annotation",
+				variant: isSubtitle ? "subtitle" : "overlay",
 			};
 		});
 
@@ -1459,7 +1903,7 @@ export default function TimelineEditor({
 			</div>
 			<div
 				ref={timelineContainerRef}
-				className="flex-1 overflow-hidden bg-[#09090b] relative"
+				className="flex-1 overflow-y-auto overflow-x-hidden bg-[#09090b] relative custom-scrollbar"
 				onClick={() => setSelectedKeyframeId(null)}
 			>
 				<TimelineWrapper
@@ -1490,6 +1934,21 @@ export default function TimelineEditor({
 						onSelectTrim={onSelectTrim}
 						onSelectAnnotation={onSelectAnnotation}
 						onSelectSpeed={onSelectSpeed}
+						hasMicAudio={hasMicAudio}
+						hasSystemAudio={hasSystemAudio}
+						micAutomationPoints={micAutomationPoints}
+						systemAutomationPoints={systemAutomationPoints}
+						micWaveform={micWaveform}
+						systemWaveform={systemWaveform}
+						micWaveformLoading={micWaveformLoading}
+						systemWaveformLoading={systemWaveformLoading}
+						micSilenceRegions={micSilenceRegions}
+						systemSilenceRegions={systemSilenceRegions}
+						selectedAudioTrackId={selectedAudioTrackId}
+						onSelectAudioTrack={onSelectAudioTrack}
+						onAudioAutomationPointChange={onAudioAutomationPointChange}
+						onAudioAutomationPointAdd={onAudioAutomationPointAdd}
+						onAudioAutomationPointDelete={onAudioAutomationPointDelete}
 						selectedZoomId={selectedZoomId}
 						selectedTrimId={selectedTrimId}
 						selectedAnnotationId={selectedAnnotationId}

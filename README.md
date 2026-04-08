@@ -41,6 +41,27 @@ OpenScreen is 100% free for personal and commercial use. Use it, modify it, dist
 - Customize the speed of different segments.
 - Export in different aspect ratios and resolutions.
 
+## Fork Roadmap
+
+This fork is being tailored into a vertical-first music tutorial workflow with:
+
+- session presets for vertical and horizontal content
+- local subtitle generation
+- reusable CTA and social templates
+- separate microphone and system audio tracks
+- safe-zone-aware preview and export layout for vertical outputs
+- planned audio envelopes, ducking, and VST-based voice chains
+
+Current feature maturity in this fork is split into three buckets:
+
+- shipped: recording presets, subtitle flow, vertical editor, safe-zone-aware layout, CTA templates
+- experimental: dead-air cleanup, VST3 rack, AI webcam background removal, publish desk
+- planned: hardened audio lanes workflow, full export packs, production-ready publish automation
+
+The working product roadmap for this fork lives here:
+
+- [Personal Music Shortform Roadmap](./docs/PERSONAL_MUSIC_SHORTFORM_ROADMAP.md)
+
 ## Installation
 
 Download the latest installer for your platform from the [GitHub Releases](https://github.com/siddharthvaddem/openscreen/releases) page.

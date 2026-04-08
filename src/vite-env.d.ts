@@ -116,6 +116,100 @@ interface Window {
 		onMenuLoadProject: (callback: () => void) => () => void;
 		onMenuSaveProject: (callback: () => void) => () => void;
 		onMenuSaveProjectAs: (callback: () => void) => () => void;
+		getPlatform: () => Promise<string>;
+		getKeyseePluginStatus: (
+			configuredPath?: string | null,
+		) => Promise<import("./lib/keyseePlugin").KeyseePluginStatus>;
+		selectWhisperModelPath: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		scanVst3Plugins: () => Promise<{
+			success: boolean;
+			plugins?: import("./components/video-editor/types").Vst3PluginDescriptor[];
+			message?: string;
+			error?: string;
+		}>;
+		selectVst3Plugin: () => Promise<{
+			success: boolean;
+			plugin?: import("./components/video-editor/types").Vst3PluginDescriptor;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		showVst3PluginEditor: (
+			pluginPath: string,
+			parameters: import("./components/video-editor/types").AudioPluginParameterState[],
+		) => Promise<{
+			success: boolean;
+			plugin?: import("./components/video-editor/types").Vst3PluginDescriptor;
+			parameters?: import("./components/video-editor/types").AudioPluginParameterState[];
+			message?: string;
+			error?: string;
+		}>;
+		renderVst3AudioChain: (
+			inputPath: string,
+			plugins: import("./components/video-editor/types").AudioPluginInstance[],
+		) => Promise<import("../electron/vst3").RenderedVst3AudioChainResult>;
+		transcribeWithLocalWhisper: (
+			mediaPath: string,
+			modelPath: string,
+			language?: string | null,
+		) => Promise<{
+			success: boolean;
+			text?: string;
+			chunks?: import("./lib/subtitles").WhisperSubtitleChunk[];
+			message?: string;
+			error?: string;
+		}>;
+		transcribeAudioWithLocalWhisper: (
+			audioData: ArrayBuffer,
+			modelPath: string,
+			language?: string | null,
+		) => Promise<{
+			success: boolean;
+			text?: string;
+			chunks?: import("./lib/subtitles").WhisperSubtitleChunk[];
+			message?: string;
+			error?: string;
+		}>;
+		selectKeyseeExecutable: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		launchKeyseePlugin: (
+			configuredPath?: string | null,
+		) => Promise<{
+			success: boolean;
+			path?: string;
+			autoDetected?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		getSocialPublishingState: () => Promise<import("./lib/socialPublishing").SocialPublishingState>;
+		saveSocialProviderConfig: (
+			providerId: import("./lib/socialPublishing").SocialProviderId,
+			config: import("./lib/socialPublishing").SocialProviderConfigRecord,
+		) => Promise<import("./lib/socialPublishing").SocialMutationResult>;
+		connectSocialProvider: (
+			providerId: import("./lib/socialPublishing").SocialProviderId,
+		) => Promise<import("./lib/socialPublishing").SocialMutationResult>;
+		disconnectSocialProvider: (
+			providerId: import("./lib/socialPublishing").SocialProviderId,
+		) => Promise<import("./lib/socialPublishing").SocialMutationResult>;
+		selectSocialProviderAccount: (
+			providerId: import("./lib/socialPublishing").SocialProviderId,
+			accountId: string,
+		) => Promise<import("./lib/socialPublishing").SocialMutationResult>;
+		publishSocialExport: (
+			request: import("./lib/socialPublishing").SocialPublishRequest,
+		) => Promise<import("./lib/socialPublishing").SocialPublishBatchResult>;
 		setMicrophoneExpanded: (expanded: boolean) => void;
 		setHasUnsavedChanges: (hasChanges: boolean) => void;
 		onRequestSaveBeforeClose: (callback: () => Promise<boolean> | boolean) => () => void;

@@ -15,6 +15,13 @@ export interface Size {
 	height: number;
 }
 
+export interface LayoutInsets {
+	top: number;
+	right: number;
+	bottom: number;
+	left: number;
+}
+
 export type WebcamLayoutPreset = "picture-in-picture" | "vertical-stack";
 
 export interface WebcamLayoutShadow {
@@ -53,13 +60,15 @@ export interface WebcamLayoutPresetDefinition {
 export interface WebcamCompositeLayout {
 	screenRect: RenderRect;
 	webcamRect: StyledRenderRect | null;
-	/** When true, the video should be scaled to cover screenRect (cropping overflow). */
 	screenCover?: boolean;
 }
+
+export type ScreenFillMode = "contain" | "cover";
 
 const MAX_STAGE_FRACTION = 0.18;
 const MARGIN_FRACTION = 0.02;
 const MAX_BORDER_RADIUS = 24;
+
 const WEBCAM_LAYOUT_PRESET_MAP: Record<WebcamLayoutPreset, WebcamLayoutPresetDefinition> = {
 	"picture-in-picture": {
 		label: "Picture in Picture",
@@ -126,7 +135,11 @@ export function computeCompositeLayout(params: {
 	webcamSize?: Size | null;
 	layoutPreset?: WebcamLayoutPreset;
 	webcamPosition?: { cx: number; cy: number } | null;
+	webcamScale?: number;
+	webcamStackPosition?: import("@/components/video-editor/types").WebcamStackPosition;
 	webcamMaskShape?: import("@/components/video-editor/types").WebcamMaskShape;
+	screenFillMode?: ScreenFillMode;
+	safeAreaInsets?: LayoutInsets | null;
 }): WebcamCompositeLayout | null {
 	const {
 		canvasSize,
@@ -135,46 +148,68 @@ export function computeCompositeLayout(params: {
 		webcamSize,
 		layoutPreset = "picture-in-picture",
 		webcamPosition,
+		webcamScale = 1,
+		webcamStackPosition = "bottom",
 		webcamMaskShape = "rectangle",
+		screenFillMode = "contain",
+		safeAreaInsets = null,
 	} = params;
+
 	const { width: canvasWidth, height: canvasHeight } = canvasSize;
 	const { width: screenWidth, height: screenHeight } = screenSize;
 	const webcamWidth = webcamSize?.width;
 	const webcamHeight = webcamSize?.height;
 	const preset = getWebcamLayoutPresetDefinition(layoutPreset);
+	const safeArea = resolveSafeAreaRect(canvasSize, safeAreaInsets);
 
-	if (canvasWidth <= 0 || canvasHeight <= 0 || screenWidth <= 0 || screenHeight <= 0) {
+	if (
+		canvasWidth <= 0 ||
+		canvasHeight <= 0 ||
+		screenWidth <= 0 ||
+		screenHeight <= 0 ||
+		safeArea.width <= 0 ||
+		safeArea.height <= 0
+	) {
 		return null;
 	}
 
 	if (preset.transform.type === "stack") {
 		if (!webcamWidth || !webcamHeight || webcamWidth <= 0 || webcamHeight <= 0) {
-			// No webcam — screen fills the entire canvas (cover mode)
 			return {
-				screenRect: { x: 0, y: 0, width: canvasWidth, height: canvasHeight },
+				screenRect: safeArea,
 				webcamRect: null,
 				screenCover: true,
 			};
 		}
 
-		// Webcam: full width at the bottom, maintaining its aspect ratio
 		const webcamAspect = webcamWidth / webcamHeight;
-		const resolvedWebcamWidth = canvasWidth;
-		const resolvedWebcamHeight = Math.round(canvasWidth / webcamAspect);
+		let resolvedWebcamWidth = safeArea.width;
+		let resolvedWebcamHeight = Math.round(resolvedWebcamWidth / webcamAspect);
+		if (resolvedWebcamHeight > safeArea.height) {
+			resolvedWebcamHeight = safeArea.height;
+			resolvedWebcamWidth = Math.max(1, Math.round(resolvedWebcamHeight * webcamAspect));
+		}
 
-		// Screen: fills remaining space at the top (cover mode — may crop sides)
-		const screenRectHeight = canvasHeight - resolvedWebcamHeight;
+		const screenRectHeight = Math.max(0, safeArea.height - resolvedWebcamHeight);
+		const webcamY =
+			webcamStackPosition === "top"
+				? safeArea.y
+				: safeArea.y + Math.max(0, safeArea.height - resolvedWebcamHeight);
+		const screenY =
+			webcamStackPosition === "top"
+				? safeArea.y + Math.min(safeArea.height, resolvedWebcamHeight)
+				: safeArea.y;
 
 		return {
 			screenRect: {
-				x: 0,
-				y: 0,
-				width: canvasWidth,
-				height: Math.max(0, screenRectHeight),
+				x: safeArea.x,
+				y: screenY,
+				width: safeArea.width,
+				height: screenRectHeight,
 			},
 			webcamRect: {
-				x: 0,
-				y: Math.max(0, screenRectHeight),
+				x: safeArea.x + Math.max(0, Math.round((safeArea.width - resolvedWebcamWidth) / 2)),
+				y: webcamY,
 				width: resolvedWebcamWidth,
 				height: resolvedWebcamHeight,
 				borderRadius: 0,
@@ -184,27 +219,44 @@ export function computeCompositeLayout(params: {
 	}
 
 	const transform = preset.transform;
-	const screenRect = centerRect({
-		canvasSize,
-		size: screenSize,
-		maxSize: maxContentSize,
-	});
+	const constrainedMaxContentSize = {
+		width: Math.min(maxContentSize.width, safeArea.width),
+		height: Math.min(maxContentSize.height, safeArea.height),
+	};
+	const screenRect =
+		screenFillMode === "cover"
+			? centerSizedRect({
+					area: safeArea,
+					size: constrainedMaxContentSize,
+				})
+			: centerRect({
+					area: safeArea,
+					size: screenSize,
+					maxSize: constrainedMaxContentSize,
+				});
 
 	if (!webcamWidth || !webcamHeight || webcamWidth <= 0 || webcamHeight <= 0) {
-		return { screenRect, webcamRect: null };
+		return { screenRect, webcamRect: null, screenCover: screenFillMode === "cover" };
 	}
 
 	const margin = Math.max(
 		transform.minMargin,
-		Math.round(Math.min(canvasWidth, canvasHeight) * transform.marginFraction),
+		Math.round(Math.min(safeArea.width, safeArea.height) * transform.marginFraction),
 	);
-	const maxWidth = Math.max(transform.minSize, canvasWidth * transform.maxStageFraction);
-	const maxHeight = Math.max(transform.minSize, canvasHeight * transform.maxStageFraction);
+	const resolvedWebcamScale =
+		layoutPreset === "picture-in-picture" ? Math.min(6, Math.max(1, webcamScale)) : 1;
+	const maxWidth = Math.min(
+		Math.max(1, safeArea.width - margin * 2),
+		Math.max(transform.minSize, safeArea.width * transform.maxStageFraction * resolvedWebcamScale),
+	);
+	const maxHeight = Math.min(
+		Math.max(1, safeArea.height - margin * 2),
+		Math.max(transform.minSize, safeArea.height * transform.maxStageFraction * resolvedWebcamScale),
+	);
 	const scale = Math.min(maxWidth / webcamWidth, maxHeight / webcamHeight);
 	let width = Math.round(webcamWidth * scale);
 	let height = Math.round(webcamHeight * scale);
 
-	// Shape-specific dimension adjustments
 	if (webcamMaskShape === "circle" || webcamMaskShape === "square") {
 		const side = Math.min(width, height);
 		width = side;
@@ -215,19 +267,15 @@ export function computeCompositeLayout(params: {
 	let webcamY: number;
 
 	if (webcamPosition) {
-		// Custom position: cx/cy represent the center of the webcam as a fraction of the canvas
 		webcamX = Math.round(webcamPosition.cx * canvasWidth - width / 2);
 		webcamY = Math.round(webcamPosition.cy * canvasHeight - height / 2);
-		// Clamp to stay within canvas bounds
-		webcamX = Math.max(0, Math.min(canvasWidth - width, webcamX));
-		webcamY = Math.max(0, Math.min(canvasHeight - height, webcamY));
+		webcamX = Math.max(safeArea.x, Math.min(safeArea.x + safeArea.width - width, webcamX));
+		webcamY = Math.max(safeArea.y, Math.min(safeArea.y + safeArea.height - height, webcamY));
 	} else {
-		// Default: bottom-right with margin
-		webcamX = Math.max(0, Math.round(canvasWidth - margin - width));
-		webcamY = Math.max(0, Math.round(canvasHeight - margin - height));
+		webcamX = Math.max(safeArea.x, Math.round(safeArea.x + safeArea.width - margin - width));
+		webcamY = Math.max(safeArea.y, Math.round(safeArea.y + safeArea.height - margin - height));
 	}
 
-	// Shape-specific border radius
 	let borderRadius: number;
 	if (webcamMaskShape === "rounded") {
 		borderRadius = Math.round(Math.min(width, height) * 0.3);
@@ -253,12 +301,24 @@ export function computeCompositeLayout(params: {
 			borderRadius,
 			maskShape: webcamMaskShape,
 		},
+		screenCover: screenFillMode === "cover",
 	};
 }
 
-function centerRect(params: { canvasSize: Size; size: Size; maxSize: Size }): RenderRect {
-	const { canvasSize, size, maxSize } = params;
-	const { width: canvasWidth, height: canvasHeight } = canvasSize;
+function centerSizedRect(params: { area: RenderRect; size: Size }): RenderRect {
+	const { area, size } = params;
+	const { width, height } = size;
+
+	return {
+		x: Math.max(area.x, area.x + Math.floor((area.width - width) / 2)),
+		y: Math.max(area.y, area.y + Math.floor((area.height - height) / 2)),
+		width: Math.max(0, Math.round(width)),
+		height: Math.max(0, Math.round(height)),
+	};
+}
+
+function centerRect(params: { area: RenderRect; size: Size; maxSize: Size }): RenderRect {
+	const { area, size, maxSize } = params;
 	const { width, height } = size;
 	const { width: maxWidth, height: maxHeight } = maxSize;
 	const scale = Math.min(maxWidth / width, maxHeight / height, 1);
@@ -266,9 +326,40 @@ function centerRect(params: { canvasSize: Size; size: Size; maxSize: Size }): Re
 	const resolvedHeight = Math.round(height * scale);
 
 	return {
-		x: Math.max(0, Math.floor((canvasWidth - resolvedWidth) / 2)),
-		y: Math.max(0, Math.floor((canvasHeight - resolvedHeight) / 2)),
+		x: Math.max(area.x, area.x + Math.floor((area.width - resolvedWidth) / 2)),
+		y: Math.max(area.y, area.y + Math.floor((area.height - resolvedHeight) / 2)),
 		width: resolvedWidth,
 		height: resolvedHeight,
 	};
+}
+
+function resolveSafeAreaRect(canvasSize: Size, safeAreaInsets?: LayoutInsets | null): RenderRect {
+	const { width, height } = canvasSize;
+	if (!safeAreaInsets) {
+		return { x: 0, y: 0, width, height };
+	}
+
+	const left = clampInset(safeAreaInsets.left);
+	const right = clampInset(safeAreaInsets.right);
+	const top = clampInset(safeAreaInsets.top);
+	const bottom = clampInset(safeAreaInsets.bottom);
+
+	const x = Math.round(width * left);
+	const y = Math.round(height * top);
+	const safeWidth = Math.max(1, Math.round(width * Math.max(0, 1 - left - right)));
+	const safeHeight = Math.max(1, Math.round(height * Math.max(0, 1 - top - bottom)));
+
+	return {
+		x,
+		y,
+		width: Math.min(width - x, safeWidth),
+		height: Math.min(height - y, safeHeight),
+	};
+}
+
+function clampInset(value: number): number {
+	if (!Number.isFinite(value)) {
+		return 0;
+	}
+	return Math.max(0, Math.min(1, value));
 }

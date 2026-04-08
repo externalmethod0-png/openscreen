@@ -1,12 +1,14 @@
 import { Application, Graphics, Sprite } from "pixi.js";
 import {
 	computeCompositeLayout,
+	type LayoutInsets,
 	type RenderRect,
+	type ScreenFillMode,
 	type Size,
 	type StyledRenderRect,
 	type WebcamLayoutPreset,
 } from "@/lib/compositeLayout";
-import type { CropRegion, WebcamMaskShape } from "../types";
+import { DEFAULT_SCREEN_POSITION, type CropRegion, type ScreenPosition, type WebcamMaskShape } from "../types";
 
 interface LayoutParams {
 	container: HTMLDivElement;
@@ -21,7 +23,18 @@ interface LayoutParams {
 	webcamDimensions?: Size | null;
 	webcamLayoutPreset?: WebcamLayoutPreset;
 	webcamPosition?: { cx: number; cy: number } | null;
+	webcamScale?: number;
+	webcamStackPosition?: import("../types").WebcamStackPosition;
 	webcamMaskShape?: WebcamMaskShape;
+	screenPosition?: ScreenPosition | null;
+	screenFillMode?: ScreenFillMode;
+	safeAreaInsets?: LayoutInsets | null;
+}
+
+interface ScreenPanLayout {
+	rect: RenderRect;
+	overflowX: number;
+	overflowY: number;
 }
 
 interface LayoutResult {
@@ -30,8 +43,10 @@ interface LayoutResult {
 	baseScale: number;
 	baseOffset: { x: number; y: number };
 	maskRect: RenderRect;
+	contentRect: RenderRect;
 	webcamRect: StyledRenderRect | null;
 	cropBounds: { startX: number; endX: number; startY: number; endY: number };
+	screenPan: ScreenPanLayout | null;
 }
 
 export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
@@ -48,7 +63,12 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 		webcamDimensions,
 		webcamLayoutPreset,
 		webcamPosition,
+		webcamScale = 1,
+		webcamStackPosition,
 		webcamMaskShape,
+		screenPosition = DEFAULT_SCREEN_POSITION,
+		screenFillMode = "contain",
+		safeAreaInsets = null,
 	} = params;
 
 	const videoWidth = lockedVideoDimensions?.width || videoElement.videoWidth;
@@ -96,7 +116,11 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 		webcamSize: webcamDimensions,
 		layoutPreset: webcamLayoutPreset,
 		webcamPosition,
+		webcamScale,
+		webcamStackPosition,
 		webcamMaskShape,
+		screenFillMode,
+		safeAreaInsets,
 	});
 
 	if (!compositeLayout) {
@@ -122,10 +146,14 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 	// Position the video so the cropped region is centered within the screenRect
 	const croppedDisplayWidth = croppedVideoWidth * scale;
 	const croppedDisplayHeight = croppedVideoHeight * scale;
-	const offsetX = screenRect.x + (screenRect.width - croppedDisplayWidth) / 2;
-	const offsetY = screenRect.y + (screenRect.height - croppedDisplayHeight) / 2;
+	const anchorX = compositeLayout.screenCover ? Math.min(1, Math.max(0, screenPosition?.cx ?? 0.5)) : 0.5;
+	const anchorY = compositeLayout.screenCover ? Math.min(1, Math.max(0, screenPosition?.cy ?? 0.5)) : 0.5;
+	const offsetX = screenRect.x + (screenRect.width - croppedDisplayWidth) * anchorX;
+	const offsetY = screenRect.y + (screenRect.height - croppedDisplayHeight) * anchorY;
 	const spriteX = offsetX - crop.x * fullVideoDisplayWidth;
 	const spriteY = offsetY - crop.y * fullVideoDisplayHeight;
+	const overflowX = Math.max(0, croppedDisplayWidth - screenRect.width);
+	const overflowY = Math.max(0, croppedDisplayHeight - screenRect.height);
 
 	videoSprite.position.set(spriteX, spriteY);
 
@@ -146,7 +174,21 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 		baseScale: scale,
 		baseOffset: { x: spriteX, y: spriteY },
 		maskRect: compositeLayout.screenRect,
+		contentRect: {
+			x: offsetX,
+			y: offsetY,
+			width: croppedDisplayWidth,
+			height: croppedDisplayHeight,
+		},
 		webcamRect: compositeLayout.webcamRect,
 		cropBounds: { startX: cropStartX, endX: cropEndX, startY: cropStartY, endY: cropEndY },
+		screenPan:
+			compositeLayout.screenCover && overflowX > 0.5
+				? {
+						rect: compositeLayout.screenRect,
+						overflowX,
+						overflowY,
+					}
+				: null,
 	};
 }

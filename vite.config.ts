@@ -47,10 +47,24 @@ export default defineConfig({
 		},
 		rollupOptions: {
 			output: {
-				manualChunks: {
-					pixi: ["pixi.js"],
-					"react-vendor": ["react", "react-dom"],
-					"video-processing": ["mediabunny", "mp4box", "@fix-webm-duration/fix"],
+				manualChunks(id) {
+					if (id.includes("node_modules/pixi.js/")) {
+						return "pixi";
+					}
+					if (
+						id.includes("node_modules/mediabunny/") ||
+						id.includes("node_modules/mp4box/") ||
+						id.includes("node_modules/@fix-webm-duration/fix/")
+					) {
+						return "video-processing";
+					}
+					if (
+						id.includes("node_modules/@mediapipe/tasks-vision/") ||
+						id.includes("node_modules/@huggingface/transformers/")
+					) {
+						return "ai-vision";
+					}
+					return undefined;
 				},
 			},
 		},

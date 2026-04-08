@@ -33,6 +33,30 @@ describe("computeCompositeLayout", () => {
 		).toBeLessThanOrEqual(1920);
 	});
 
+	it("treats webcam scale in picture-in-picture as overlay size, not source crop", () => {
+		const baseLayout = computeCompositeLayout({
+			canvasSize: { width: 1280, height: 720 },
+			screenSize: { width: 1280, height: 720 },
+			webcamSize: { width: 1920, height: 1080 },
+			layoutPreset: "picture-in-picture",
+			webcamScale: 1,
+		});
+		const scaledLayout = computeCompositeLayout({
+			canvasSize: { width: 1280, height: 720 },
+			screenSize: { width: 1280, height: 720 },
+			webcamSize: { width: 1920, height: 1080 },
+			layoutPreset: "picture-in-picture",
+			webcamScale: 2,
+		});
+
+		expect(baseLayout?.webcamRect).not.toBeNull();
+		expect(scaledLayout?.webcamRect).not.toBeNull();
+		expect((scaledLayout?.webcamRect?.width ?? 0) > (baseLayout?.webcamRect?.width ?? 0)).toBe(true);
+		expect((scaledLayout?.webcamRect?.height ?? 0) > (baseLayout?.webcamRect?.height ?? 0)).toBe(
+			true,
+		);
+	});
+
 	it("uses cover-style full-width stacking in vertical stack mode", () => {
 		const layout = computeCompositeLayout({
 			canvasSize: { width: 1920, height: 1080 },
@@ -76,6 +100,84 @@ describe("computeCompositeLayout", () => {
 		});
 		expect(layout?.webcamRect).toBeNull();
 		expect(layout?.screenCover).toBe(true);
+	});
+
+	it("supports placing the vertical stack webcam at the top", () => {
+		const layout = computeCompositeLayout({
+			canvasSize: { width: 1080, height: 1920 },
+			screenSize: { width: 1920, height: 1080 },
+			webcamSize: { width: 1280, height: 720 },
+			layoutPreset: "vertical-stack",
+			webcamStackPosition: "top",
+		});
+
+		expect(layout).not.toBeNull();
+		expect(layout?.webcamRect).toEqual({
+			x: 0,
+			y: 0,
+			width: 1080,
+			height: 608,
+			borderRadius: 0,
+		});
+		expect(layout?.screenRect).toEqual({
+			x: 0,
+			y: 608,
+			width: 1080,
+			height: 1312,
+		});
+		expect(layout?.screenCover).toBe(true);
+	});
+
+	it("uses cover mode for picture-in-picture when requested", () => {
+		const layout = computeCompositeLayout({
+			canvasSize: { width: 1080, height: 1920 },
+			maxContentSize: { width: 1080, height: 1920 },
+			screenSize: { width: 1920, height: 1080 },
+			layoutPreset: "picture-in-picture",
+			screenFillMode: "cover",
+		});
+
+		expect(layout).not.toBeNull();
+		expect(layout?.screenRect).toEqual({
+			x: 0,
+			y: 0,
+			width: 1080,
+			height: 1920,
+		});
+		expect(layout?.screenCover).toBe(true);
+	});
+
+	it("keeps the screen and webcam inside the configured safe area", () => {
+		const layout = computeCompositeLayout({
+			canvasSize: { width: 1080, height: 1920 },
+			screenSize: { width: 1920, height: 1080 },
+			webcamSize: { width: 1280, height: 720 },
+			safeAreaInsets: {
+				top: 0.1,
+				right: 0.1,
+				bottom: 0.15,
+				left: 0.05,
+			},
+		});
+
+		expect(layout).not.toBeNull();
+		expect(layout?.screenRect.x).toBeGreaterThanOrEqual(Math.round(1080 * 0.05));
+		expect(layout?.screenRect.y).toBeGreaterThanOrEqual(Math.round(1920 * 0.1));
+		expect((layout?.screenRect.x ?? 0) + (layout?.screenRect.width ?? 0)).toBeLessThanOrEqual(
+			1080 - Math.round(1080 * 0.1),
+		);
+		expect((layout?.screenRect.y ?? 0) + (layout?.screenRect.height ?? 0)).toBeLessThanOrEqual(
+			1920 - Math.round(1920 * 0.15),
+		);
+		expect(layout?.webcamRect).not.toBeNull();
+		expect(layout?.webcamRect?.x).toBeGreaterThanOrEqual(Math.round(1080 * 0.05));
+		expect(layout?.webcamRect?.y).toBeGreaterThanOrEqual(Math.round(1920 * 0.1));
+		expect(
+			(layout?.webcamRect?.x ?? 0) + (layout?.webcamRect?.width ?? 0),
+		).toBeLessThanOrEqual(1080 - Math.round(1080 * 0.1));
+		expect(
+			(layout?.webcamRect?.y ?? 0) + (layout?.webcamRect?.height ?? 0),
+		).toBeLessThanOrEqual(1920 - Math.round(1920 * 0.15));
 	});
 
 	it("forces circular and square masks to use square dimensions", () => {

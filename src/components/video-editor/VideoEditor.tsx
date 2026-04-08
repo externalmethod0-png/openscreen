@@ -5,9 +5,23 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { toast } from "sonner";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { useShortcuts } from "@/contexts/ShortcutsContext";
+import { useAudioWaveform } from "@/hooks/useAudioWaveform";
 import { INITIAL_EDITOR_STATE, useEditorHistory } from "@/hooks/useEditorHistory";
 import { type Locale, SUPPORTED_LOCALES } from "@/i18n/config";
 import { getLocaleName } from "@/i18n/loader";
+import {
+	applyAutoFadeAroundCuts,
+	applyFadeInSelection,
+	applyFadeOutSelection,
+	applyMuteSelection,
+} from "@/lib/audioAutomationActions";
+import { suggestAudioTrackLoudnessLeveling } from "@/lib/audioLoudness";
+import { normalizeAudioDuckingSettings } from "@/lib/audioMixing";
+import { extractWhisperAudioWav } from "@/lib/audioExtraction";
+import type {
+	BackgroundRemoverDiagnostics,
+	BackgroundRemoverInstallProgress,
+} from "@/lib/backgroundRemover";
 import {
 	calculateOutputDimensions,
 	type ExportFormat,
@@ -21,9 +35,35 @@ import {
 	VideoExporter,
 } from "@/lib/exporter";
 import { computeFrameStepTime } from "@/lib/frameStep";
-import type { ProjectMedia } from "@/lib/recordingSession";
+import { hasRecordingPlugin } from "@/lib/recordingPlugins";
+import type { ProjectMedia, RecordingSession } from "@/lib/recordingSession";
+import { getCtaTemplateDefinition, type CtaTemplateId } from "@/lib/ctaTemplates";
+import { buildSessionPresetEditorDefaults } from "@/lib/sessionPresets";
+import { detectSilenceRegions } from "@/lib/silenceDetection";
 import { matchesShortcut } from "@/lib/shortcuts";
+import {
+	applySubtitleStylePreset,
+	applySubtitleTermReplacements,
+	buildSubtitleAnnotations,
+	cleanupSubtitlePunctuation,
+	isGeneratedSubtitleAnnotation,
+	isNonSpeechWhisperLabel,
+	mergeShortSubtitleAnnotations,
+	replaceGeneratedSubtitleAnnotations,
+	splitLongSubtitleAnnotations,
+	type SubtitleStylePresetId,
+} from "@/lib/subtitles";
+import {
+	buildSubtitleTimingOverlayDraft,
+	getSubtitleTimingOverlayTemplateDefinition,
+	type SubtitleTimingOverlayTemplateId,
+} from "@/lib/subtitleTimingOverlays";
 import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
+import {
+	createAudioPluginInstanceFromVst3Descriptor,
+	mergeVst3PluginDescriptors,
+} from "@/lib/vst3";
+import { NO_BACKGROUND_WALLPAPER } from "@/lib/background";
 import {
 	getAspectRatioValue,
 	getNativeAspectRatioValue,
@@ -44,9 +84,13 @@ import {
 } from "./projectPersistence";
 import { SettingsPanel } from "./SettingsPanel";
 import TimelineEditor from "./timeline/TimelineEditor";
+import { generateAutoZoomSuggestions } from "./timeline/autoZoomSuggestions";
 import {
 	type AnnotationRegion,
+	type AudioAutomationPoint,
+	type AudioTrackId,
 	type CursorTelemetryPoint,
+	clampPlaybackSpeed,
 	clampFocusToDepth,
 	DEFAULT_ANNOTATION_POSITION,
 	DEFAULT_ANNOTATION_SIZE,
@@ -58,6 +102,7 @@ import {
 	type PlaybackSpeed,
 	type SpeedRegion,
 	type TrimRegion,
+	type Vst3PluginDescriptor,
 	type ZoomDepth,
 	type ZoomFocus,
 	type ZoomFocusMode,
@@ -71,6 +116,7 @@ export default function VideoEditor() {
 		pushState,
 		updateState,
 		commitState,
+		resetState,
 		undo,
 		redo,
 	} = useEditorHistory(INITIAL_EDITOR_STATE);
@@ -81,23 +127,48 @@ export default function VideoEditor() {
 		speedRegions,
 		annotationRegions,
 		cropRegion,
-		wallpaper,
 		shadowIntensity,
 		showBlur,
+		mouseSpotlightEnabled,
 		motionBlurAmount,
 		borderRadius,
 		padding,
+		screenFramingMode,
+		screenPosition,
+		safeZonePreset,
 		aspectRatio,
 		webcamLayoutPreset,
+		webcamBackgroundMode,
+		webcamCutoutBackend,
+		webcamBackgroundImagePath,
+		webcamBackgroundVideoPath,
+		webcamAiCutoutVideoPath,
+		webcamSegmentationModelPath,
 		webcamMaskShape,
 		webcamPosition,
+		webcamContentPosition,
+		webcamScale,
+		webcamNoiseReduction,
+		webcamCutoutThreshold,
+		webcamCutoutFeather,
+		webcamCutoutBlurStrength,
+		webcamSegmentationQuality,
+		webcamStackPosition,
+		micAudio,
+		systemAudio,
+		audioDucking,
 	} = editorState;
+	const effectiveWallpaper = NO_BACKGROUND_WALLPAPER;
 
 	// ── Non-undoable state
 	const [videoPath, setVideoPath] = useState<string | null>(null);
 	const [videoSourcePath, setVideoSourcePath] = useState<string | null>(null);
 	const [webcamVideoPath, setWebcamVideoPath] = useState<string | null>(null);
 	const [webcamVideoSourcePath, setWebcamVideoSourcePath] = useState<string | null>(null);
+	const [micAudioPath, setMicAudioPath] = useState<string | null>(null);
+	const [micAudioSourcePath, setMicAudioSourcePath] = useState<string | null>(null);
+	const [systemAudioPath, setSystemAudioPath] = useState<string | null>(null);
+	const [systemAudioSourcePath, setSystemAudioSourcePath] = useState<string | null>(null);
 	const [currentProjectPath, setCurrentProjectPath] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -113,6 +184,7 @@ export default function VideoEditor() {
 	const [selectedTrimId, setSelectedTrimId] = useState<string | null>(null);
 	const [selectedSpeedId, setSelectedSpeedId] = useState<string | null>(null);
 	const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+	const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<AudioTrackId | null>(null);
 	const [isExporting, setIsExporting] = useState(false);
 	const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
 	const [exportError, setExportError] = useState<string | null>(null);
@@ -122,6 +194,53 @@ export default function VideoEditor() {
 	const [gifFrameRate, setGifFrameRate] = useState<GifFrameRate>(15);
 	const [gifLoop, setGifLoop] = useState(true);
 	const [gifSizePreset, setGifSizePreset] = useState<GifSizePreset>("medium");
+	const [whisperModelPath, setWhisperModelPath] = useState<string | null>(null);
+	const [isGeneratingSubtitles, setIsGeneratingSubtitles] = useState(false);
+	const [backgroundRemoverDiagnostics, setBackgroundRemoverDiagnostics] =
+		useState<BackgroundRemoverDiagnostics | null>(null);
+	const [isLoadingBackgroundRemoverDiagnostics, setIsLoadingBackgroundRemoverDiagnostics] =
+		useState(false);
+	const [backgroundRemoverInstallProgress, setBackgroundRemoverInstallProgress] =
+		useState<BackgroundRemoverInstallProgress | null>(null);
+	const micWaveformState = useAudioWaveform(micAudioSourcePath);
+	const systemWaveformState = useAudioWaveform(systemAudioSourcePath);
+	const micSilenceRegions = useMemo(
+		() => detectSilenceRegions(micWaveformState.data),
+		[micWaveformState.data],
+	);
+	const systemSilenceRegions = useMemo(
+		() => detectSilenceRegions(systemWaveformState.data),
+		[systemWaveformState.data],
+	);
+	const micLoudnessSuggestion = useMemo(
+		() => suggestAudioTrackLoudnessLeveling("mic", micAudio.baseGain, micWaveformState.data),
+		[micAudio.baseGain, micWaveformState.data],
+	);
+	const systemLoudnessSuggestion = useMemo(
+		() =>
+			suggestAudioTrackLoudnessLeveling(
+				"system",
+				systemAudio.baseGain,
+				systemWaveformState.data,
+			),
+		[systemAudio.baseGain, systemWaveformState.data],
+	);
+	const [availableVst3Plugins, setAvailableVst3Plugins] = useState<Vst3PluginDescriptor[]>([]);
+	const [selectedAvailableVst3PluginId, setSelectedAvailableVst3PluginId] = useState<string | null>(
+		null,
+	);
+	const [isScanningVst3Plugins, setIsScanningVst3Plugins] = useState(false);
+	const [renderedMicVst3AudioSourcePath, setRenderedMicVst3AudioSourcePath] = useState<
+		string | null
+	>(null);
+	const [isRenderingMicVst3Audio, setIsRenderingMicVst3Audio] = useState(false);
+	const [micVst3RenderStatusMessage, setMicVst3RenderStatusMessage] = useState<string | null>(
+		null,
+	);
+	const [micVst3RenderError, setMicVst3RenderError] = useState<string | null>(null);
+	const [openingMicVst3PluginId, setOpeningMicVst3PluginId] = useState<string | null>(null);
+	const [isInstallingBackgroundRemover, setIsInstallingBackgroundRemover] = useState(false);
+	const [isGeneratingWebcamAiCutout, setIsGeneratingWebcamAiCutout] = useState(false);
 	const [exportedFilePath, setExportedFilePath] = useState<string | null>(null);
 	const [lastSavedSnapshot, setLastSavedSnapshot] = useState<string | null>(null);
 	const [unsavedExport, setUnsavedExport] = useState<{
@@ -146,6 +265,9 @@ export default function VideoEditor() {
 	const nextAnnotationIdRef = useRef(1);
 	const nextAnnotationZIndexRef = useRef(1);
 	const exporterRef = useRef<VideoExporter | null>(null);
+	const micVst3RenderGenerationRef = useRef(0);
+	const micVst3RenderSignatureRef = useRef("");
+	const micVst3RenderPromiseRef = useRef<Promise<string | null> | null>(null);
 
 	const currentProjectMedia = useMemo<ProjectMedia | null>(() => {
 		const screenVideoPath = videoSourcePath ?? (videoPath ? fromFileUrl(videoPath) : null);
@@ -155,10 +277,150 @@ export default function VideoEditor() {
 
 		const webcamSourcePath =
 			webcamVideoSourcePath ?? (webcamVideoPath ? fromFileUrl(webcamVideoPath) : null);
-		return webcamSourcePath
-			? { screenVideoPath, webcamVideoPath: webcamSourcePath }
-			: { screenVideoPath };
-	}, [videoPath, videoSourcePath, webcamVideoPath, webcamVideoSourcePath]);
+		const micSourcePath = micAudioSourcePath ?? (micAudioPath ? fromFileUrl(micAudioPath) : null);
+		const systemSourcePath =
+			systemAudioSourcePath ?? (systemAudioPath ? fromFileUrl(systemAudioPath) : null);
+		return {
+			screenVideoPath,
+			...(webcamSourcePath ? { webcamVideoPath: webcamSourcePath } : {}),
+			...(micSourcePath ? { micAudioPath: micSourcePath } : {}),
+			...(systemSourcePath ? { systemAudioPath: systemSourcePath } : {}),
+		};
+	}, [
+		videoPath,
+		videoSourcePath,
+		webcamVideoPath,
+		webcamVideoSourcePath,
+		micAudioPath,
+		micAudioSourcePath,
+		systemAudioPath,
+		systemAudioSourcePath,
+	]);
+	const activeMicVst3Plugins = useMemo(
+		() =>
+			micAudio.pluginChain.enabled
+				? micAudio.pluginChain.plugins.filter((plugin) => plugin.enabled && !plugin.bypassed)
+				: [],
+		[micAudio.pluginChain.enabled, micAudio.pluginChain.plugins],
+	);
+	const micVst3InputSourcePath = useMemo(
+		() => micAudioSourcePath ?? (micAudioPath ? fromFileUrl(micAudioPath) : null),
+		[micAudioPath, micAudioSourcePath],
+	);
+	const micVst3RenderSignature = useMemo(() => {
+		if (!micVst3InputSourcePath || activeMicVst3Plugins.length === 0) {
+			return "";
+		}
+
+		return JSON.stringify({
+			input: micVst3InputSourcePath,
+			plugins: activeMicVst3Plugins.map((plugin) => ({
+				filePath: plugin.filePath,
+				parameters: plugin.parameters.map(({ id, value }) => ({ id, value })),
+			})),
+		});
+	}, [activeMicVst3Plugins, micVst3InputSourcePath]);
+	const effectiveMicAudioPath = useMemo(() => {
+		if (activeMicVst3Plugins.length > 0 && renderedMicVst3AudioSourcePath) {
+			return toFileUrl(renderedMicVst3AudioSourcePath);
+		}
+
+		return micAudioPath;
+	}, [activeMicVst3Plugins.length, renderedMicVst3AudioSourcePath, micAudioPath]);
+
+	const generatedSubtitleCount = useMemo(
+		() =>
+			annotationRegions.filter((annotation) => isGeneratedSubtitleAnnotation(annotation.id)).length,
+		[annotationRegions],
+	);
+	const selectedTrimRegion = useMemo(
+		() => trimRegions.find((region) => region.id === selectedTrimId) ?? null,
+		[trimRegions, selectedTrimId],
+	);
+
+	const shouldUseAiWebcamCutout =
+		webcamBackgroundMode !== "original" &&
+		webcamCutoutBackend === "backgroundremover" &&
+		Boolean(webcamAiCutoutVideoPath);
+	const effectiveWebcamSourcePath =
+		shouldUseAiWebcamCutout && webcamAiCutoutVideoPath
+			? webcamAiCutoutVideoPath
+			: webcamVideoSourcePath;
+	const effectiveWebcamVideoPath =
+		effectiveWebcamSourcePath ? toFileUrl(effectiveWebcamSourcePath) : null;
+	const exportWebcamVideoPath = shouldUseAiWebcamCutout
+		? webcamVideoPath
+		: effectiveWebcamVideoPath;
+	const exportWebcamAiCutoutVideoPath = shouldUseAiWebcamCutout
+		? effectiveWebcamVideoPath
+		: null;
+
+	const loadCursorTelemetryForSource = useCallback(async (sourcePath?: string | null) => {
+		if (!sourcePath) {
+			return [];
+		}
+
+		try {
+			const result = await window.electronAPI.getCursorTelemetry(sourcePath);
+			return result.success ? result.samples : [];
+		} catch (telemetryError) {
+			console.warn("Unable to load cursor telemetry:", telemetryError);
+			return [];
+		}
+	}, []);
+
+	const buildInitialSessionEditorState = useCallback(
+		(session: RecordingSession, telemetry: CursorTelemetryPoint[]) => {
+			const basePresetState = {
+				...INITIAL_EDITOR_STATE,
+				...buildSessionPresetEditorDefaults(session.presetId),
+			};
+
+			if (!hasRecordingPlugin(session.plugins ?? [], "mouse") || telemetry.length < 2) {
+				return hasRecordingPlugin(session.plugins ?? [], "mouse")
+					? {
+							...basePresetState,
+							mouseSpotlightEnabled: true,
+						}
+					: basePresetState;
+			}
+
+			const mousePluginState = {
+				...basePresetState,
+				mouseSpotlightEnabled: true,
+			};
+
+			const totalMs = Math.max(0, telemetry[telemetry.length - 1]?.timeMs ?? 0);
+			if (totalMs <= 0) {
+				return mousePluginState;
+			}
+
+			const defaultDurationMs = Math.min(Math.max(1000, Math.round(totalMs * 0.05)), totalMs);
+			const { suggestions } = generateAutoZoomSuggestions({
+				totalMs,
+				cursorTelemetry: telemetry,
+				defaultDurationMs,
+				focusMode: "auto",
+			});
+
+			if (suggestions.length === 0) {
+				return mousePluginState;
+			}
+
+			return {
+				...mousePluginState,
+				zoomRegions: suggestions.map((suggestion, index) => ({
+					id: `zoom-${index + 1}`,
+					startMs: suggestion.startMs,
+					endMs: suggestion.endMs,
+					depth: suggestion.depth,
+					focus: suggestion.focus,
+					focusMode: suggestion.focusMode,
+				})),
+			};
+		},
+		[],
+	);
 
 	const applyLoadedProject = useCallback(
 		async (candidate: unknown, path?: string | null) => {
@@ -173,6 +435,8 @@ export default function VideoEditor() {
 			}
 			const sourcePath = fromFileUrl(media.screenVideoPath);
 			const webcamSourcePath = media.webcamVideoPath ? fromFileUrl(media.webcamVideoPath) : null;
+			const micSourcePath = media.micAudioPath ? fromFileUrl(media.micAudioPath) : null;
+			const systemSourcePath = media.systemAudioPath ? fromFileUrl(media.systemAudioPath) : null;
 			const normalizedEditor = normalizeProjectEditor(project.editor);
 
 			try {
@@ -189,15 +453,23 @@ export default function VideoEditor() {
 			setVideoPath(toFileUrl(sourcePath));
 			setWebcamVideoSourcePath(webcamSourcePath);
 			setWebcamVideoPath(webcamSourcePath ? toFileUrl(webcamSourcePath) : null);
+			setMicAudioSourcePath(micSourcePath);
+			setMicAudioPath(micSourcePath ? toFileUrl(micSourcePath) : null);
+			setSystemAudioSourcePath(systemSourcePath);
+			setSystemAudioPath(systemSourcePath ? toFileUrl(systemSourcePath) : null);
 			setCurrentProjectPath(path ?? null);
 
-			pushState({
-				wallpaper: normalizedEditor.wallpaper,
+			resetState({
+				wallpaper: NO_BACKGROUND_WALLPAPER,
 				shadowIntensity: normalizedEditor.shadowIntensity,
 				showBlur: normalizedEditor.showBlur,
+				mouseSpotlightEnabled: normalizedEditor.mouseSpotlightEnabled,
 				motionBlurAmount: normalizedEditor.motionBlurAmount,
 				borderRadius: normalizedEditor.borderRadius,
 				padding: normalizedEditor.padding,
+				screenFramingMode: normalizedEditor.screenFramingMode,
+				screenPosition: normalizedEditor.screenPosition,
+				safeZonePreset: normalizedEditor.safeZonePreset,
 				cropRegion: normalizedEditor.cropRegion,
 				zoomRegions: normalizedEditor.zoomRegions,
 				trimRegions: normalizedEditor.trimRegions,
@@ -205,8 +477,25 @@ export default function VideoEditor() {
 				annotationRegions: normalizedEditor.annotationRegions,
 				aspectRatio: normalizedEditor.aspectRatio,
 				webcamLayoutPreset: normalizedEditor.webcamLayoutPreset,
+				webcamBackgroundMode: normalizedEditor.webcamBackgroundMode,
+				webcamCutoutBackend: normalizedEditor.webcamCutoutBackend,
+				webcamBackgroundImagePath: normalizedEditor.webcamBackgroundImagePath,
+				webcamBackgroundVideoPath: normalizedEditor.webcamBackgroundVideoPath,
+				webcamAiCutoutVideoPath: normalizedEditor.webcamAiCutoutVideoPath,
+				webcamSegmentationModelPath: normalizedEditor.webcamSegmentationModelPath,
 				webcamMaskShape: normalizedEditor.webcamMaskShape,
 				webcamPosition: normalizedEditor.webcamPosition,
+				webcamContentPosition: normalizedEditor.webcamContentPosition,
+				webcamScale: normalizedEditor.webcamScale,
+				webcamNoiseReduction: normalizedEditor.webcamNoiseReduction,
+				webcamCutoutThreshold: normalizedEditor.webcamCutoutThreshold,
+				webcamCutoutFeather: normalizedEditor.webcamCutoutFeather,
+				webcamCutoutBlurStrength: normalizedEditor.webcamCutoutBlurStrength,
+				webcamSegmentationQuality: normalizedEditor.webcamSegmentationQuality,
+				webcamStackPosition: normalizedEditor.webcamStackPosition,
+				micAudio: normalizedEditor.micAudio,
+				systemAudio: normalizedEditor.systemAudio,
+				audioDucking: normalizedEditor.audioDucking,
 			});
 			setExportQuality(normalizedEditor.exportQuality);
 			setExportFormat(normalizedEditor.exportFormat);
@@ -218,6 +507,7 @@ export default function VideoEditor() {
 			setSelectedTrimId(null);
 			setSelectedSpeedId(null);
 			setSelectedAnnotationId(null);
+			setSelectedAudioTrackId(null);
 
 			nextZoomIdRef.current = deriveNextId(
 				"zoom",
@@ -243,15 +533,18 @@ export default function VideoEditor() {
 
 			setLastSavedSnapshot(
 				createProjectSnapshot(
-					webcamSourcePath
-						? { screenVideoPath: sourcePath, webcamVideoPath: webcamSourcePath }
-						: { screenVideoPath: sourcePath },
+					{
+						screenVideoPath: sourcePath,
+						...(webcamSourcePath ? { webcamVideoPath: webcamSourcePath } : {}),
+						...(micSourcePath ? { micAudioPath: micSourcePath } : {}),
+						...(systemSourcePath ? { systemAudioPath: systemSourcePath } : {}),
+					},
 					normalizedEditor,
 				),
 			);
 			return true;
 		},
-		[pushState],
+		[resetState],
 	);
 
 	const currentProjectSnapshot = useMemo(() => {
@@ -259,12 +552,16 @@ export default function VideoEditor() {
 			return null;
 		}
 		return createProjectSnapshot(currentProjectMedia, {
-			wallpaper,
+			wallpaper: effectiveWallpaper,
 			shadowIntensity,
 			showBlur,
+			mouseSpotlightEnabled,
 			motionBlurAmount,
 			borderRadius,
 			padding,
+			safeZonePreset,
+			screenFramingMode,
+			screenPosition,
 			cropRegion,
 			zoomRegions,
 			trimRegions,
@@ -272,8 +569,25 @@ export default function VideoEditor() {
 			annotationRegions,
 			aspectRatio,
 			webcamLayoutPreset,
+			webcamBackgroundMode,
+			webcamCutoutBackend,
+			webcamBackgroundImagePath,
+			webcamBackgroundVideoPath,
+			webcamAiCutoutVideoPath,
+			webcamSegmentationModelPath,
 			webcamMaskShape,
 			webcamPosition,
+			webcamContentPosition,
+			webcamScale,
+			webcamNoiseReduction,
+			webcamCutoutThreshold,
+			webcamCutoutFeather,
+			webcamCutoutBlurStrength,
+			webcamSegmentationQuality,
+			webcamStackPosition,
+			micAudio,
+			systemAudio,
+			audioDucking,
 			exportQuality,
 			exportFormat,
 			gifFrameRate,
@@ -282,12 +596,15 @@ export default function VideoEditor() {
 		});
 	}, [
 		currentProjectMedia,
-		wallpaper,
 		shadowIntensity,
 		showBlur,
+		mouseSpotlightEnabled,
 		motionBlurAmount,
 		borderRadius,
 		padding,
+		screenFramingMode,
+		screenPosition,
+		safeZonePreset,
 		cropRegion,
 		zoomRegions,
 		trimRegions,
@@ -295,8 +612,25 @@ export default function VideoEditor() {
 		annotationRegions,
 		aspectRatio,
 		webcamLayoutPreset,
+		webcamBackgroundMode,
+		webcamCutoutBackend,
+		webcamBackgroundImagePath,
+		webcamBackgroundVideoPath,
+		webcamAiCutoutVideoPath,
+		webcamSegmentationModelPath,
 		webcamMaskShape,
 		webcamPosition,
+		webcamContentPosition,
+		webcamScale,
+		webcamNoiseReduction,
+		webcamCutoutThreshold,
+		webcamCutoutFeather,
+		webcamCutoutBlurStrength,
+		webcamSegmentationQuality,
+		webcamStackPosition,
+		micAudio,
+		systemAudio,
+		audioDucking,
 		exportQuality,
 		exportFormat,
 		gifFrameRate,
@@ -305,6 +639,43 @@ export default function VideoEditor() {
 	]);
 
 	const hasUnsavedChanges = hasProjectUnsavedChanges(currentProjectSnapshot, lastSavedSnapshot);
+
+	useEffect(() => {
+		if (!webcamVideoSourcePath) {
+			setBackgroundRemoverDiagnostics(null);
+			return;
+		}
+
+		let cancelled = false;
+		setIsLoadingBackgroundRemoverDiagnostics(true);
+		void window.electronAPI
+			.getBackgroundRemoverDiagnostics()
+			.then((diagnostics) => {
+				if (!cancelled) {
+					setBackgroundRemoverDiagnostics(diagnostics);
+				}
+			})
+			.catch((diagnosticsError) => {
+				if (!cancelled) {
+					console.warn("Unable to load backgroundremover diagnostics:", diagnosticsError);
+				}
+			})
+			.finally(() => {
+				if (!cancelled) {
+					setIsLoadingBackgroundRemoverDiagnostics(false);
+				}
+			});
+
+		return () => {
+			cancelled = true;
+		};
+	}, [webcamVideoSourcePath]);
+
+	useEffect(() => {
+		return window.electronAPI.onBackgroundRemoverInstallProgress((progress) => {
+			setBackgroundRemoverInstallProgress(progress);
+		});
+	}, []);
 
 	useEffect(() => {
 		async function loadInitialData() {
@@ -327,17 +698,61 @@ export default function VideoEditor() {
 					const webcamSourcePath = session.webcamVideoPath
 						? fromFileUrl(session.webcamVideoPath)
 						: null;
+					const micSourcePath = session.micAudioPath ? fromFileUrl(session.micAudioPath) : null;
+					const systemSourcePath = session.systemAudioPath
+						? fromFileUrl(session.systemAudioPath)
+						: null;
+					const initialCursorTelemetry = await loadCursorTelemetryForSource(sourcePath);
+					const initialEditorState = buildInitialSessionEditorState(
+						session,
+						initialCursorTelemetry,
+					);
 					setVideoSourcePath(sourcePath);
 					setVideoPath(toFileUrl(sourcePath));
 					setWebcamVideoSourcePath(webcamSourcePath);
 					setWebcamVideoPath(webcamSourcePath ? toFileUrl(webcamSourcePath) : null);
+					setMicAudioSourcePath(micSourcePath);
+					setMicAudioPath(micSourcePath ? toFileUrl(micSourcePath) : null);
+					setSystemAudioSourcePath(systemSourcePath);
+					setSystemAudioPath(systemSourcePath ? toFileUrl(systemSourcePath) : null);
+					setCursorTelemetry(initialCursorTelemetry);
 					setCurrentProjectPath(null);
+					resetState(initialEditorState);
+					setSelectedZoomId(null);
+					setSelectedTrimId(null);
+					setSelectedSpeedId(null);
+					setSelectedAnnotationId(null);
+					setSelectedAudioTrackId(null);
+					nextZoomIdRef.current = deriveNextId(
+						"zoom",
+						initialEditorState.zoomRegions.map((region) => region.id),
+					);
+					nextTrimIdRef.current = deriveNextId(
+						"trim",
+						initialEditorState.trimRegions.map((region) => region.id),
+					);
+					nextSpeedIdRef.current = deriveNextId(
+						"speed",
+						initialEditorState.speedRegions.map((region) => region.id),
+					);
+					nextAnnotationIdRef.current = deriveNextId(
+						"annotation",
+						initialEditorState.annotationRegions.map((region) => region.id),
+					);
+					nextAnnotationZIndexRef.current =
+						initialEditorState.annotationRegions.reduce(
+							(max, region) => Math.max(max, region.zIndex),
+							0,
+						) + 1;
 					setLastSavedSnapshot(
 						createProjectSnapshot(
-							webcamSourcePath
-								? { screenVideoPath: sourcePath, webcamVideoPath: webcamSourcePath }
-								: { screenVideoPath: sourcePath },
-							INITIAL_EDITOR_STATE,
+							{
+								screenVideoPath: sourcePath,
+								...(webcamSourcePath ? { webcamVideoPath: webcamSourcePath } : {}),
+								...(micSourcePath ? { micAudioPath: micSourcePath } : {}),
+								...(systemSourcePath ? { systemAudioPath: systemSourcePath } : {}),
+							},
+							initialEditorState,
 						),
 					);
 					return;
@@ -350,7 +765,13 @@ export default function VideoEditor() {
 					setVideoPath(toFileUrl(sourcePath));
 					setWebcamVideoSourcePath(null);
 					setWebcamVideoPath(null);
+					setMicAudioSourcePath(null);
+					setMicAudioPath(null);
+					setSystemAudioSourcePath(null);
+					setSystemAudioPath(null);
+					setCursorTelemetry([]);
 					setCurrentProjectPath(null);
+					resetState(INITIAL_EDITOR_STATE);
 					setLastSavedSnapshot(
 						createProjectSnapshot({ screenVideoPath: sourcePath }, INITIAL_EDITOR_STATE),
 					);
@@ -365,7 +786,12 @@ export default function VideoEditor() {
 		}
 
 		loadInitialData();
-	}, [applyLoadedProject]);
+	}, [
+		applyLoadedProject,
+		buildInitialSessionEditorState,
+		loadCursorTelemetryForSource,
+		resetState,
+	]);
 
 	// Track whether user preferences have been loaded to avoid
 	// overwriting saved prefs with defaults on the first render
@@ -380,14 +806,21 @@ export default function VideoEditor() {
 		});
 		setExportQuality(prefs.exportQuality);
 		setExportFormat(prefs.exportFormat);
+		setWhisperModelPath(prefs.whisperModelPath);
 		setPrefsHydrated(true);
 	}, [updateState]);
 
 	// Auto-save user preferences when settings change
 	useEffect(() => {
 		if (!prefsHydrated) return;
-		saveUserPreferences({ padding, aspectRatio, exportQuality, exportFormat });
-	}, [prefsHydrated, padding, aspectRatio, exportQuality, exportFormat]);
+		saveUserPreferences({
+			padding,
+			aspectRatio,
+			exportQuality,
+			exportFormat,
+			whisperModelPath,
+		});
+	}, [prefsHydrated, padding, aspectRatio, exportQuality, exportFormat, whisperModelPath]);
 
 	const saveProject = useCallback(
 		async (forceSaveAs: boolean) => {
@@ -402,12 +835,16 @@ export default function VideoEditor() {
 			}
 
 			const projectData = createProjectData(currentProjectMedia, {
-				wallpaper,
+				wallpaper: effectiveWallpaper,
 				shadowIntensity,
 				showBlur,
+				mouseSpotlightEnabled,
 				motionBlurAmount,
 				borderRadius,
 				padding,
+				screenFramingMode,
+				screenPosition,
+				safeZonePreset,
 				cropRegion,
 				zoomRegions,
 				trimRegions,
@@ -415,8 +852,25 @@ export default function VideoEditor() {
 				annotationRegions,
 				aspectRatio,
 				webcamLayoutPreset,
+				webcamBackgroundMode,
+				webcamCutoutBackend,
+				webcamBackgroundImagePath,
+				webcamBackgroundVideoPath,
+				webcamAiCutoutVideoPath,
+				webcamSegmentationModelPath,
 				webcamMaskShape,
 				webcamPosition,
+				webcamContentPosition,
+				webcamScale,
+				webcamNoiseReduction,
+				webcamCutoutThreshold,
+				webcamCutoutFeather,
+				webcamCutoutBlurStrength,
+				webcamSegmentationQuality,
+				webcamStackPosition,
+				micAudio,
+				systemAudio,
+				audioDucking,
 				exportQuality,
 				exportFormat,
 				gifFrameRate,
@@ -457,12 +911,14 @@ export default function VideoEditor() {
 		[
 			currentProjectMedia,
 			currentProjectPath,
-			wallpaper,
 			shadowIntensity,
 			showBlur,
+			mouseSpotlightEnabled,
 			motionBlurAmount,
 			borderRadius,
 			padding,
+			screenFramingMode,
+			screenPosition,
 			cropRegion,
 			zoomRegions,
 			trimRegions,
@@ -470,13 +926,31 @@ export default function VideoEditor() {
 			annotationRegions,
 			aspectRatio,
 			webcamLayoutPreset,
+			webcamBackgroundMode,
+			webcamCutoutBackend,
+			webcamBackgroundImagePath,
+			webcamBackgroundVideoPath,
+			webcamAiCutoutVideoPath,
+			webcamSegmentationModelPath,
 			webcamMaskShape,
 			webcamPosition,
+			webcamContentPosition,
+			webcamScale,
+			webcamNoiseReduction,
+			webcamCutoutThreshold,
+			webcamCutoutFeather,
+			webcamCutoutBlurStrength,
+			webcamSegmentationQuality,
+			webcamStackPosition,
+			micAudio,
+			systemAudio,
+			audioDucking,
 			exportQuality,
 			exportFormat,
 			gifFrameRate,
 			gifLoop,
 			gifSizePreset,
+			safeZonePreset,
 			videoPath,
 			t,
 		],
@@ -547,16 +1021,9 @@ export default function VideoEditor() {
 				return;
 			}
 
-			try {
-				const result = await window.electronAPI.getCursorTelemetry(sourcePath);
-				if (mounted) {
-					setCursorTelemetry(result.success ? result.samples : []);
-				}
-			} catch (telemetryError) {
-				console.warn("Unable to load cursor telemetry:", telemetryError);
-				if (mounted) {
-					setCursorTelemetry([]);
-				}
+			const telemetry = await loadCursorTelemetryForSource(sourcePath);
+			if (mounted) {
+				setCursorTelemetry(telemetry);
 			}
 		}
 
@@ -565,7 +1032,749 @@ export default function VideoEditor() {
 		return () => {
 			mounted = false;
 		};
-	}, [currentProjectMedia]);
+	}, [currentProjectMedia, loadCursorTelemetryForSource]);
+
+	const updateAudioTrackState = useCallback(
+		(trackId: AudioTrackId, updater: (previous: typeof micAudio) => typeof micAudio) => {
+			updateState((previous) => ({
+				...(trackId === "mic"
+					? { micAudio: updater(previous.micAudio) }
+					: { systemAudio: updater(previous.systemAudio) }),
+			}));
+		},
+		[updateState],
+	);
+
+	const pushAudioTrackState = useCallback(
+		(trackId: AudioTrackId, updater: (previous: typeof micAudio) => typeof micAudio) => {
+			pushState((previous) => ({
+				...(trackId === "mic"
+					? { micAudio: updater(previous.micAudio) }
+					: { systemAudio: updater(previous.systemAudio) }),
+			}));
+		},
+		[pushState],
+	);
+
+	const handleAudioTrackEnabledChange = useCallback(
+		(trackId: AudioTrackId, enabled: boolean) => {
+			pushAudioTrackState(trackId, (previous) => ({
+				...previous,
+				enabled,
+			}));
+			setSelectedAudioTrackId(trackId);
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleAudioTrackBaseGainChange = useCallback(
+		(trackId: AudioTrackId, baseGain: number) => {
+			updateAudioTrackState(trackId, (previous) => ({
+				...previous,
+				baseGain,
+			}));
+			setSelectedAudioTrackId(trackId);
+		},
+		[updateAudioTrackState],
+	);
+
+	const handleAudioTrackAddAutomationPoint = useCallback(
+		(trackId: AudioTrackId) => {
+			const timeMs = Math.max(0, Math.round(currentTimeRef.current * 1000));
+			pushAudioTrackState(trackId, (previous) => ({
+				...previous,
+				automationPoints: [
+					...previous.automationPoints,
+					{
+						id: `${trackId}-point-${Date.now()}`,
+						timeMs,
+						gain: previous.baseGain,
+					},
+				].sort((a, b) => a.timeMs - b.timeMs),
+			}));
+			setSelectedAudioTrackId(trackId);
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleAudioAutomationPointAdd = useCallback(
+		(trackId: AudioTrackId, timeMs: number, gain: number) => {
+			pushAudioTrackState(trackId, (previous) => ({
+				...previous,
+				automationPoints: [
+					...previous.automationPoints,
+					{
+						id: `${trackId}-point-${Date.now()}`,
+						timeMs: Math.max(0, Math.round(timeMs)),
+						gain: Math.max(0, Math.min(2, gain)),
+					},
+				].sort((a, b) => a.timeMs - b.timeMs),
+			}));
+			setSelectedAudioTrackId(trackId);
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleAudioAutomationPointChange = useCallback(
+		(trackId: AudioTrackId, pointId: string, patch: Partial<AudioAutomationPoint>) => {
+			updateAudioTrackState(trackId, (previous) => ({
+				...previous,
+				automationPoints: previous.automationPoints
+					.map((point) =>
+						point.id === pointId
+							? {
+									...point,
+									...(typeof patch.timeMs === "number"
+										? { timeMs: Math.max(0, patch.timeMs) }
+										: {}),
+									...(typeof patch.gain === "number" ? { gain: patch.gain } : {}),
+								}
+							: point,
+					)
+					.sort((a, b) => a.timeMs - b.timeMs),
+			}));
+			setSelectedAudioTrackId(trackId);
+		},
+		[updateAudioTrackState],
+	);
+
+	const handleAudioAutomationPointDelete = useCallback(
+		(trackId: AudioTrackId, pointId: string) => {
+			pushAudioTrackState(trackId, (previous) => ({
+				...previous,
+				automationPoints: previous.automationPoints.filter((point) => point.id !== pointId),
+			}));
+			setSelectedAudioTrackId(trackId);
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleAudioDuckingChange = useCallback(
+		(patch: Partial<typeof audioDucking>, live = true) => {
+			const apply = live ? updateState : pushState;
+			apply((previous) => ({
+				audioDucking: normalizeAudioDuckingSettings({
+					...previous.audioDucking,
+					...patch,
+				}),
+			}));
+		},
+		[pushState, updateState],
+	);
+
+	const handleRemoveDeadAir = useCallback(() => {
+		const preferredTrackId: AudioTrackId | null =
+			micSilenceRegions.length > 0
+				? "mic"
+				: systemSilenceRegions.length > 0
+					? "system"
+					: null;
+		const candidateRegions =
+			preferredTrackId === "mic"
+				? micSilenceRegions
+				: preferredTrackId === "system"
+					? systemSilenceRegions
+					: [];
+
+		if (candidateRegions.length === 0) {
+			toast.info("No dead air candidates detected yet.");
+			return;
+		}
+
+		const existingRegions = [...trimRegions].sort((left, right) => left.startMs - right.startMs);
+		const overlapPaddingMs = 80;
+		const newRegions: TrimRegion[] = [];
+
+		for (const candidate of candidateRegions) {
+			const overlapsExisting = existingRegions.some(
+				(region) =>
+					candidate.startMs < region.endMs + overlapPaddingMs &&
+					region.startMs < candidate.endMs + overlapPaddingMs,
+			);
+			if (overlapsExisting) {
+				continue;
+			}
+
+			const trimRegion: TrimRegion = {
+				id: `trim-${nextTrimIdRef.current++}`,
+				startMs: Math.round(candidate.startMs),
+				endMs: Math.round(candidate.endMs),
+			};
+			existingRegions.push(trimRegion);
+			newRegions.push(trimRegion);
+		}
+
+		if (newRegions.length === 0) {
+			toast.info("Dead air trims are already present for the detected gaps.");
+			return;
+		}
+
+		pushState((previous) => ({
+			trimRegions: [...previous.trimRegions, ...newRegions].sort((left, right) => left.startMs - right.startMs),
+		}));
+		setSelectedTrimId(newRegions[0]?.id ?? null);
+		setSelectedZoomId(null);
+		setSelectedAnnotationId(null);
+		setSelectedAudioTrackId(preferredTrackId);
+		toast.success(
+			`Added ${newRegions.length} dead air trim${newRegions.length === 1 ? "" : "s"} from the ${
+				preferredTrackId === "mic" ? "microphone" : "system"
+			} lane.`,
+		);
+	}, [micSilenceRegions, pushState, systemSilenceRegions, trimRegions]);
+
+	const handleAutoFadeAroundCuts = useCallback(() => {
+		if (trimRegions.length === 0) {
+			toast.info("Add trim regions before applying auto fades.");
+			return;
+		}
+
+		const hasMicTrack = Boolean(micAudioSourcePath || micAudioPath);
+		const hasSystemTrack = Boolean(systemAudioSourcePath || systemAudioPath);
+		const nextMic = hasMicTrack
+			? applyAutoFadeAroundCuts(micAudio.baseGain, micAudio.automationPoints, trimRegions)
+			: null;
+		const nextSystem = hasSystemTrack
+			? applyAutoFadeAroundCuts(systemAudio.baseGain, systemAudio.automationPoints, trimRegions)
+			: null;
+		const addedPoints = (nextMic?.addedPoints ?? 0) + (nextSystem?.addedPoints ?? 0);
+		const affectedCuts = Math.max(nextMic?.affectedCuts ?? 0, nextSystem?.affectedCuts ?? 0);
+
+		if (addedPoints === 0) {
+			toast.info("Auto fades already exist around the current cuts.");
+			return;
+		}
+
+		pushState((previous) => ({
+			...(nextMic
+				? {
+						micAudio: {
+							...previous.micAudio,
+							automationPoints: nextMic.points,
+						},
+					}
+				: {}),
+			...(nextSystem
+				? {
+						systemAudio: {
+							...previous.systemAudio,
+							automationPoints: nextSystem.points,
+						},
+					}
+				: {}),
+		}));
+		setSelectedAudioTrackId(hasMicTrack ? "mic" : hasSystemTrack ? "system" : null);
+		toast.success(
+			`Added ${addedPoints} automation point${addedPoints === 1 ? "" : "s"} across ${affectedCuts} cut${affectedCuts === 1 ? "" : "s"}.`,
+		);
+	}, [
+		micAudio,
+		micAudioPath,
+		micAudioSourcePath,
+		pushState,
+		systemAudio,
+		systemAudioPath,
+		systemAudioSourcePath,
+		trimRegions,
+	]);
+
+	const handleSelectionAudioAction = useCallback(
+		(action: "mute" | "fade-in" | "fade-out") => {
+			if (!selectedTrimRegion) {
+				toast.info("Select a trim region first.");
+				return;
+			}
+
+			const hasMicTrack = Boolean(micAudioSourcePath || micAudioPath);
+			const hasSystemTrack = Boolean(systemAudioSourcePath || systemAudioPath);
+			const targetTrackId: AudioTrackId | null =
+				selectedAudioTrackId ??
+				(hasMicTrack && !hasSystemTrack
+					? "mic"
+					: !hasMicTrack && hasSystemTrack
+						? "system"
+						: null);
+
+			if (!targetTrackId) {
+				toast.info("Select the mic or system lane first.");
+				return;
+			}
+
+			const currentTrack = targetTrackId === "mic" ? micAudio : systemAudio;
+			const result =
+				action === "mute"
+					? applyMuteSelection(
+							currentTrack.baseGain,
+							currentTrack.automationPoints,
+							selectedTrimRegion,
+						)
+					: action === "fade-in"
+						? applyFadeInSelection(
+								currentTrack.baseGain,
+								currentTrack.automationPoints,
+								selectedTrimRegion,
+							)
+						: applyFadeOutSelection(
+								currentTrack.baseGain,
+								currentTrack.automationPoints,
+								selectedTrimRegion,
+							);
+
+			if (!result.changed) {
+				toast.info("That selection action is already applied to the active lane.");
+				return;
+			}
+
+			pushState((previous) => ({
+				...(targetTrackId === "mic"
+					? {
+							micAudio: {
+								...previous.micAudio,
+								automationPoints: result.points,
+							},
+						}
+					: {
+							systemAudio: {
+								...previous.systemAudio,
+								automationPoints: result.points,
+							},
+						}),
+			}));
+			setSelectedAudioTrackId(targetTrackId);
+			toast.success(
+				`Applied ${
+					action === "mute" ? "mute" : action === "fade-in" ? "fade in" : "fade out"
+				} to the selected ${targetTrackId === "mic" ? "mic" : "system"} range.`,
+			);
+		},
+		[
+			micAudio,
+			micAudioPath,
+			micAudioSourcePath,
+			pushState,
+			selectedAudioTrackId,
+			selectedTrimRegion,
+			systemAudio,
+			systemAudioPath,
+			systemAudioSourcePath,
+		],
+	);
+
+	const handleMuteSelection = useCallback(() => {
+		handleSelectionAudioAction("mute");
+	}, [handleSelectionAudioAction]);
+
+	const handleFadeInSelection = useCallback(() => {
+		handleSelectionAudioAction("fade-in");
+	}, [handleSelectionAudioAction]);
+
+	const handleFadeOutSelection = useCallback(() => {
+		handleSelectionAudioAction("fade-out");
+	}, [handleSelectionAudioAction]);
+
+	const handleApplyLoudnessLeveling = useCallback(
+		(trackId: AudioTrackId) => {
+			const suggestion = trackId === "mic" ? micLoudnessSuggestion : systemLoudnessSuggestion;
+			if (!suggestion) {
+				toast.info(
+					`No ${trackId === "mic" ? "microphone" : "system"} loudness estimate is ready yet.`,
+				);
+				return;
+			}
+
+			const currentBaseGain = trackId === "mic" ? micAudio.baseGain : systemAudio.baseGain;
+			if (Math.abs(suggestion.suggestedBaseGain - currentBaseGain) < 0.01) {
+				toast.info(
+					`${trackId === "mic" ? "Microphone" : "System audio"} is already close to the target level.`,
+				);
+				return;
+			}
+
+			pushAudioTrackState(trackId, (previous) => ({
+				...previous,
+				baseGain: suggestion.suggestedBaseGain,
+			}));
+			setSelectedAudioTrackId(trackId);
+			toast.success(
+				`${trackId === "mic" ? "Microphone" : "System audio"} leveled to ${suggestion.targetDbfs?.toFixed(1) ?? "target"} dBFS.`,
+			);
+		},
+		[
+			micAudio.baseGain,
+			micLoudnessSuggestion,
+			pushAudioTrackState,
+			systemAudio.baseGain,
+			systemLoudnessSuggestion,
+		],
+	);
+
+	const handleApplyLoudnessLevelingToAll = useCallback(() => {
+		const nextMicGain = micLoudnessSuggestion?.suggestedBaseGain ?? micAudio.baseGain;
+		const nextSystemGain = systemLoudnessSuggestion?.suggestedBaseGain ?? systemAudio.baseGain;
+		const micChanged = micLoudnessSuggestion
+			? Math.abs(nextMicGain - micAudio.baseGain) >= 0.01
+			: false;
+		const systemChanged = systemLoudnessSuggestion
+			? Math.abs(nextSystemGain - systemAudio.baseGain) >= 0.01
+			: false;
+
+		if (!micChanged && !systemChanged) {
+			toast.info("The available tracks are already close to their loudness targets.");
+			return;
+		}
+
+		pushState((previous) => ({
+			...(micChanged
+				? {
+						micAudio: {
+							...previous.micAudio,
+							baseGain: nextMicGain,
+						},
+					}
+				: {}),
+			...(systemChanged
+				? {
+						systemAudio: {
+							...previous.systemAudio,
+							baseGain: nextSystemGain,
+						},
+					}
+				: {}),
+		}));
+		setSelectedAudioTrackId(micChanged ? "mic" : systemChanged ? "system" : null);
+		toast.success(
+			`Leveled ${micChanged && systemChanged ? "microphone and system audio" : micChanged ? "microphone" : "system audio"} from waveform analysis.`,
+		);
+	}, [
+		micAudio.baseGain,
+		micLoudnessSuggestion,
+		pushState,
+		systemAudio.baseGain,
+		systemLoudnessSuggestion,
+	]);
+
+	const refreshVst3Plugins = useCallback(async () => {
+		setIsScanningVst3Plugins(true);
+		try {
+			const result = await window.electronAPI.scanVst3Plugins();
+			if (!result.success) {
+				throw new Error(result.message || result.error || "Failed to scan VST3 plugins.");
+			}
+
+			setAvailableVst3Plugins(result.plugins ?? []);
+			setSelectedAvailableVst3PluginId((previous) => {
+				if (previous && (result.plugins ?? []).some((plugin) => plugin.id === previous)) {
+					return previous;
+				}
+				return result.plugins?.[0]?.id ?? null;
+			});
+		} catch (scanError) {
+			console.error("Failed to scan VST3 plugins:", scanError);
+			toast.error(
+				scanError instanceof Error ? scanError.message : "Failed to scan VST3 plugins.",
+			);
+		} finally {
+			setIsScanningVst3Plugins(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		void refreshVst3Plugins();
+	}, [refreshVst3Plugins]);
+
+	const ensureRenderedMicVst3Audio = useCallback(async () => {
+		if (!micVst3InputSourcePath || !micVst3RenderSignature || activeMicVst3Plugins.length === 0) {
+			micVst3RenderGenerationRef.current += 1;
+			micVst3RenderSignatureRef.current = "";
+			micVst3RenderPromiseRef.current = null;
+			setRenderedMicVst3AudioSourcePath(null);
+			setIsRenderingMicVst3Audio(false);
+			setMicVst3RenderError(null);
+			setMicVst3RenderStatusMessage(null);
+			return null;
+		}
+
+		if (
+			micVst3RenderPromiseRef.current &&
+			micVst3RenderSignatureRef.current === micVst3RenderSignature
+		) {
+			return await micVst3RenderPromiseRef.current;
+		}
+
+		const generation = micVst3RenderGenerationRef.current + 1;
+		micVst3RenderGenerationRef.current = generation;
+		micVst3RenderSignatureRef.current = micVst3RenderSignature;
+		setIsRenderingMicVst3Audio(true);
+		setMicVst3RenderError(null);
+		setMicVst3RenderStatusMessage(
+			`Rendering mic FX stem (${activeMicVst3Plugins.length} plugin${activeMicVst3Plugins.length === 1 ? "" : "s"})...`,
+		);
+
+		const renderPromise = (async () => {
+			const result = await window.electronAPI.renderVst3AudioChain(
+				micVst3InputSourcePath,
+				activeMicVst3Plugins,
+			);
+			if (!result.success || !result.path) {
+				throw new Error(result.message || result.error || "Failed to render the mic FX stem.");
+			}
+
+			const isCurrentGeneration =
+				micVst3RenderGenerationRef.current === generation &&
+				micVst3RenderSignatureRef.current === micVst3RenderSignature;
+			if (!isCurrentGeneration) {
+				return result.path;
+			}
+
+			setRenderedMicVst3AudioSourcePath(result.path);
+			setMicVst3RenderError(null);
+			setMicVst3RenderStatusMessage(
+				`Mic FX stem ready${result.cached ? " (cached)" : ""} with ${result.usedPlugins ?? activeMicVst3Plugins.length} plugin${(result.usedPlugins ?? activeMicVst3Plugins.length) === 1 ? "" : "s"}.`,
+			);
+			return result.path;
+		})();
+
+		micVst3RenderPromiseRef.current = renderPromise;
+
+		try {
+			return await renderPromise;
+		} catch (error) {
+			const errorMessage =
+				error instanceof Error ? error.message : "Failed to render the mic FX stem.";
+			const isCurrentGeneration =
+				micVst3RenderGenerationRef.current === generation &&
+				micVst3RenderSignatureRef.current === micVst3RenderSignature;
+			if (isCurrentGeneration) {
+				setRenderedMicVst3AudioSourcePath(null);
+				setMicVst3RenderError(errorMessage);
+				setMicVst3RenderStatusMessage(null);
+			}
+			throw error;
+		} finally {
+			if (micVst3RenderPromiseRef.current === renderPromise) {
+				micVst3RenderPromiseRef.current = null;
+			}
+
+			if (
+				micVst3RenderGenerationRef.current === generation &&
+				micVst3RenderSignatureRef.current === micVst3RenderSignature
+			) {
+				setIsRenderingMicVst3Audio(false);
+			}
+		}
+	}, [activeMicVst3Plugins, micVst3InputSourcePath, micVst3RenderSignature]);
+
+	useEffect(() => {
+		if (!micVst3RenderSignature) {
+			micVst3RenderGenerationRef.current += 1;
+			micVst3RenderSignatureRef.current = "";
+			micVst3RenderPromiseRef.current = null;
+			setRenderedMicVst3AudioSourcePath(null);
+			setIsRenderingMicVst3Audio(false);
+			setMicVst3RenderError(null);
+			setMicVst3RenderStatusMessage(null);
+			return;
+		}
+
+		void ensureRenderedMicVst3Audio().catch((error) => {
+			console.error("Failed to render mic VST3 chain:", error);
+		});
+	}, [ensureRenderedMicVst3Audio, micVst3RenderSignature]);
+
+	const addVst3PluginToMicChain = useCallback(
+		(plugin: Vst3PluginDescriptor) => {
+			if (micAudio.pluginChain.plugins.some((item) => item.filePath === plugin.filePath)) {
+				setSelectedAudioTrackId("mic");
+				toast.message(`${plugin.name} is already in the mic VST3 rack.`);
+				return;
+			}
+
+			pushAudioTrackState("mic", (previous) => {
+				return {
+					...previous,
+					pluginChain: {
+						...previous.pluginChain,
+						plugins: [
+							...previous.pluginChain.plugins,
+							createAudioPluginInstanceFromVst3Descriptor(plugin),
+						],
+					},
+				};
+			});
+			setSelectedAudioTrackId("mic");
+			toast.success(`Added ${plugin.name} to the mic VST3 rack.`);
+		},
+		[micAudio.pluginChain.plugins, pushAudioTrackState],
+	);
+
+	const handleAddSelectedVst3PluginToMicChain = useCallback(() => {
+		if (!selectedAvailableVst3PluginId) {
+			toast.error("Select a scanned VST3 plugin first.");
+			return;
+		}
+
+		const plugin = availableVst3Plugins.find(
+			(candidate) => candidate.id === selectedAvailableVst3PluginId,
+		);
+		if (!plugin) {
+			toast.error("The selected VST3 plugin is no longer available.");
+			return;
+		}
+
+		addVst3PluginToMicChain(plugin);
+	}, [addVst3PluginToMicChain, availableVst3Plugins, selectedAvailableVst3PluginId]);
+
+	const handlePickCustomVst3Plugin = useCallback(async () => {
+		try {
+			const result = await window.electronAPI.selectVst3Plugin();
+			if (result.canceled) {
+				return;
+			}
+			if (!result.success || !result.plugin) {
+				throw new Error(result.message || result.error || "Failed to pick a VST3 plugin.");
+			}
+
+			setAvailableVst3Plugins((previous) =>
+				mergeVst3PluginDescriptors(previous, [result.plugin as Vst3PluginDescriptor]),
+			);
+			setSelectedAvailableVst3PluginId(result.plugin.id);
+			addVst3PluginToMicChain(result.plugin);
+		} catch (pickError) {
+			console.error("Failed to pick a VST3 plugin:", pickError);
+			toast.error(
+				pickError instanceof Error ? pickError.message : "Failed to pick a VST3 plugin.",
+			);
+		}
+	}, [addVst3PluginToMicChain]);
+
+	const handleMicPluginChainEnabledChange = useCallback(
+		(enabled: boolean) => {
+			pushAudioTrackState("mic", (previous) => ({
+				...previous,
+				pluginChain: {
+					...previous.pluginChain,
+					enabled,
+				},
+			}));
+			setSelectedAudioTrackId("mic");
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleMicVst3PluginEnabledChange = useCallback(
+		(pluginId: string, enabled: boolean) => {
+			pushAudioTrackState("mic", (previous) => ({
+				...previous,
+				pluginChain: {
+					...previous.pluginChain,
+					plugins: previous.pluginChain.plugins.map((plugin) =>
+						plugin.id === pluginId ? { ...plugin, enabled } : plugin,
+					),
+				},
+			}));
+			setSelectedAudioTrackId("mic");
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleMicVst3PluginBypassChange = useCallback(
+		(pluginId: string, bypassed: boolean) => {
+			pushAudioTrackState("mic", (previous) => ({
+				...previous,
+				pluginChain: {
+					...previous.pluginChain,
+					plugins: previous.pluginChain.plugins.map((plugin) =>
+						plugin.id === pluginId ? { ...plugin, bypassed } : plugin,
+					),
+				},
+			}));
+			setSelectedAudioTrackId("mic");
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleRemoveMicVst3Plugin = useCallback(
+		(pluginId: string) => {
+			pushAudioTrackState("mic", (previous) => ({
+				...previous,
+				pluginChain: {
+					...previous.pluginChain,
+					plugins: previous.pluginChain.plugins.filter((plugin) => plugin.id !== pluginId),
+				},
+			}));
+			setSelectedAudioTrackId("mic");
+		},
+		[pushAudioTrackState],
+	);
+
+	const handleOpenMicVst3PluginEditor = useCallback(
+		async (pluginId: string) => {
+			const plugin = micAudio.pluginChain.plugins.find((candidate) => candidate.id === pluginId);
+			if (!plugin) {
+				toast.error("The selected VST3 plugin is no longer available.");
+				return;
+			}
+			if (plugin.supportsEditor === false) {
+				toast.error(`${plugin.name} does not expose a native editor window.`);
+				return;
+			}
+
+			setOpeningMicVst3PluginId(pluginId);
+			try {
+				const result = await window.electronAPI.showVst3PluginEditor(
+					plugin.filePath,
+					plugin.parameters,
+				);
+				if (!result.success || !result.plugin) {
+					throw new Error(
+						result.message || result.error || "Failed to open the VST3 plugin editor.",
+					);
+				}
+
+				const nextParameters = result.parameters ?? plugin.parameters;
+				const hasParameterChanges =
+					JSON.stringify(plugin.parameters) !== JSON.stringify(nextParameters);
+				const hasMetadataChanges =
+					(result.plugin.vendor ?? null) !== (plugin.vendor ?? null) ||
+					(result.plugin.version ?? null) !== (plugin.version ?? null) ||
+					(result.plugin.supportsEditor ?? true) !== (plugin.supportsEditor ?? true);
+
+				if (!hasParameterChanges && !hasMetadataChanges) {
+					toast.message(`Closed ${plugin.name}. No parameter changes detected.`);
+					return;
+				}
+
+				pushAudioTrackState("mic", (previous) => ({
+					...previous,
+					pluginChain: {
+						...previous.pluginChain,
+						plugins: previous.pluginChain.plugins.map((candidate) =>
+							candidate.id === pluginId
+								? {
+										...candidate,
+										vendor: result.plugin?.vendor ?? candidate.vendor,
+										version: result.plugin?.version ?? candidate.version ?? null,
+										supportsEditor:
+											result.plugin?.supportsEditor ?? candidate.supportsEditor ?? true,
+										parameters: nextParameters,
+									}
+								: candidate,
+						),
+					},
+				}));
+				setSelectedAudioTrackId("mic");
+				toast.success(`Saved ${plugin.name} settings to the mic FX rack.`);
+			} catch (error) {
+				console.error("Failed to open the VST3 plugin editor:", error);
+				toast.error(
+					error instanceof Error ? error.message : "Failed to open the VST3 plugin editor.",
+				);
+			} finally {
+				setOpeningMicVst3PluginId(null);
+			}
+		},
+		[micAudio.pluginChain.plugins, pushAudioTrackState],
+	);
 
 	function togglePlayPause() {
 		const playback = videoPlaybackRef.current;
@@ -598,6 +1807,10 @@ export default function VideoEditor() {
 		const video = videoPlaybackRef.current?.video;
 		if (!video) return;
 		video.currentTime = time;
+		const webcamVideo = videoPlaybackRef.current?.webcamVideo;
+		if (webcamVideo && Math.abs(webcamVideo.currentTime - time) > 0.01) {
+			webcamVideo.currentTime = time;
+		}
 	}
 
 	const handleSelectZoom = useCallback((id: string | null) => {
@@ -816,9 +2029,10 @@ export default function VideoEditor() {
 	const handleSpeedChange = useCallback(
 		(speed: PlaybackSpeed) => {
 			if (!selectedSpeedId) return;
+			const normalizedSpeed = clampPlaybackSpeed(speed);
 			pushState((prev) => ({
 				speedRegions: prev.speedRegions.map((region) =>
-					region.id === selectedSpeedId ? { ...region, speed } : region,
+					region.id === selectedSpeedId ? { ...region, speed: normalizedSpeed } : region,
 				),
 			}));
 		},
@@ -900,8 +2114,10 @@ export default function VideoEditor() {
 						updatedRegion.content = region.textContent || "Enter text...";
 					} else if (type === "image") {
 						updatedRegion.content = region.imageContent || "";
+						updatedRegion.ctaBlock = undefined;
 					} else if (type === "figure") {
 						updatedRegion.content = "";
+						updatedRegion.ctaBlock = undefined;
 						if (!region.figureData) {
 							updatedRegion.figureData = { ...DEFAULT_FIGURE_DATA };
 						}
@@ -955,6 +2171,394 @@ export default function VideoEditor() {
 			}));
 		},
 		[pushState],
+	);
+
+	const handleInsertCtaTemplate = useCallback(
+		(templateId: CtaTemplateId) => {
+			const template = getCtaTemplateDefinition(templateId);
+			const startMs = Math.max(0, Math.round(currentTimeRef.current * 1000));
+			const roughDurationMs =
+				(durationRef.current > 0 ? Math.round(durationRef.current * 1000) : 0) || 0;
+			const endMs =
+				roughDurationMs > 0
+					? Math.min(roughDurationMs, startMs + template.durationMs)
+					: startMs + template.durationMs;
+			const id = `annotation-${nextAnnotationIdRef.current++}`;
+			const zIndex = nextAnnotationZIndexRef.current++;
+			const newRegion: AnnotationRegion = {
+				id,
+				startMs,
+				endMs: Math.max(startMs + 800, endMs),
+				type: "text",
+				content: template.content,
+				textContent: template.content,
+				position: { ...template.position },
+				size: { ...template.size },
+				style: { ...template.style },
+				zIndex,
+				animation: { ...template.animation },
+				ctaBlock: { ...template.ctaBlock },
+			};
+
+			pushState((prev) => ({ annotationRegions: [...prev.annotationRegions, newRegion] }));
+			setSelectedAnnotationId(id);
+			setSelectedZoomId(null);
+			setSelectedTrimId(null);
+			setSelectedSpeedId(null);
+			setSelectedAudioTrackId(null);
+			toast.success(ts("cta.inserted"));
+		},
+		[pushState, ts],
+	);
+
+	const handleSelectWhisperModel = useCallback(async () => {
+		const result = await window.electronAPI.selectWhisperModelPath();
+		if (result.canceled) {
+			return;
+		}
+
+		if (!result.success || !result.path) {
+			toast.error(result.message || "Failed to select a Whisper model file.");
+			return;
+		}
+
+		setWhisperModelPath(result.path);
+		toast.success(`Whisper model selected: ${result.path.split(/[\\/]/).pop() || result.path}`);
+	}, []);
+
+	const handleRefreshBackgroundRemoverDiagnostics = useCallback(async () => {
+		setIsLoadingBackgroundRemoverDiagnostics(true);
+		try {
+			const diagnostics = await window.electronAPI.getBackgroundRemoverDiagnostics();
+			setBackgroundRemoverDiagnostics(diagnostics);
+		} catch (diagnosticsError) {
+			console.warn("Unable to refresh backgroundremover diagnostics:", diagnosticsError);
+		} finally {
+			setIsLoadingBackgroundRemoverDiagnostics(false);
+		}
+	}, []);
+
+	const handleInstallBackgroundRemover = useCallback(async () => {
+		setIsInstallingBackgroundRemover(true);
+		setBackgroundRemoverInstallProgress({
+			stage: "starting",
+			percent: 0,
+			message: "Starting AI background remover installation",
+		});
+
+		try {
+			const result = await window.electronAPI.installBackgroundRemoverRuntime();
+			if (result.diagnostics) {
+				setBackgroundRemoverDiagnostics(result.diagnostics);
+			} else {
+				const diagnostics = await window.electronAPI.getBackgroundRemoverDiagnostics();
+				setBackgroundRemoverDiagnostics(diagnostics);
+			}
+
+			if (!result.success) {
+				toast.error(result.message || "Failed to install AI background remover.");
+				return;
+			}
+
+			setBackgroundRemoverInstallProgress({
+				stage: "complete",
+				percent: 100,
+				message: result.message,
+			});
+			toast.success(result.message);
+		} catch (installError) {
+			console.error("Failed to install AI background remover:", installError);
+			toast.error("Failed to install AI background remover.");
+		} finally {
+			setIsInstallingBackgroundRemover(false);
+		}
+	}, []);
+
+	const handleGenerateWebcamAiCutout = useCallback(async () => {
+		if (!webcamVideoSourcePath) {
+			toast.error("No webcam recording is available for AI background removal.");
+			return;
+		}
+
+		if (isInstallingBackgroundRemover) {
+			toast.info("Wait for the AI background remover installation to finish first.");
+			return;
+		}
+
+		if (
+			backgroundRemoverDiagnostics &&
+			backgroundRemoverDiagnostics.status !== "ready" &&
+			backgroundRemoverDiagnostics.status !== "cpu-only"
+		) {
+			toast.error(
+				backgroundRemoverDiagnostics.message ||
+					"Install the AI background remover runtime before generating a cutout.",
+			);
+			return;
+		}
+
+		setIsGeneratingWebcamAiCutout(true);
+		try {
+			const result =
+				await window.electronAPI.generateBackgroundRemoverWebcamCutout(webcamVideoSourcePath);
+
+			if (result.diagnostics) {
+				setBackgroundRemoverDiagnostics(result.diagnostics);
+			}
+
+			if (!result.success || !result.path) {
+				toast.error(result.message || "Failed to generate AI webcam cutout.");
+				return;
+			}
+
+			pushState({
+				webcamCutoutBackend: "backgroundremover",
+				webcamAiCutoutVideoPath: result.path,
+			});
+			toast.success(
+				`AI webcam cutout ready: ${result.path.split(/[\\/]/).pop() || result.path}`,
+			);
+		} catch (generationError) {
+			console.error("Failed to generate AI webcam cutout:", generationError);
+			toast.error("Failed to generate AI webcam cutout.");
+		} finally {
+			setIsGeneratingWebcamAiCutout(false);
+		}
+	}, [
+		backgroundRemoverDiagnostics,
+		isInstallingBackgroundRemover,
+		pushState,
+		webcamVideoSourcePath,
+	]);
+
+	const handleSelectWebcamBackgroundImage = useCallback(async () => {
+		const result = await window.electronAPI.selectWebcamBackgroundImage();
+		if (result.canceled) {
+			return;
+		}
+
+		if (!result.success || !result.path) {
+			toast.error(result.message || "Failed to select a webcam background image.");
+			return;
+		}
+
+		pushState({
+			webcamBackgroundMode: "cutout-image",
+			webcamBackgroundImagePath: result.path,
+		});
+		toast.success(
+			`Webcam background image selected: ${result.path.split(/[\\/]/).pop() || result.path}`,
+		);
+	}, [pushState]);
+
+	const handleSelectWebcamBackgroundVideo = useCallback(async () => {
+		const result = await window.electronAPI.selectWebcamBackgroundVideo();
+		if (result.canceled) {
+			return;
+		}
+
+		if (!result.success || !result.path) {
+			toast.error(result.message || "Failed to select a webcam background video.");
+			return;
+		}
+
+		pushState({
+			webcamBackgroundMode: "cutout-video",
+			webcamBackgroundVideoPath: result.path,
+		});
+		toast.success(
+			`Webcam background video selected: ${result.path.split(/[\\/]/).pop() || result.path}`,
+		);
+	}, [pushState]);
+
+	const handleSelectWebcamSegmentationModel = useCallback(async () => {
+		const result = await window.electronAPI.selectWebcamSegmentationModel();
+		if (result.canceled) {
+			return;
+		}
+
+		if (!result.success || !result.path) {
+			toast.error(result.message || "Failed to select a webcam segmentation model.");
+			return;
+		}
+
+		pushState({
+			webcamSegmentationModelPath: result.path,
+		});
+		toast.success(
+			`Webcam segmentation model selected: ${result.path.split(/[\\/]/).pop() || result.path}`,
+		);
+	}, [pushState]);
+
+	const handleGenerateSubtitles = useCallback(async () => {
+		const sourcePath =
+			currentProjectMedia?.micAudioPath ??
+			micAudioSourcePath ??
+			currentProjectMedia?.screenVideoPath ??
+			videoSourcePath;
+		if (!sourcePath) {
+			toast.error("No media loaded.");
+			return;
+		}
+
+		if (!whisperModelPath) {
+			toast.error("Select a local Whisper model file first.");
+			return;
+		}
+
+		setIsGeneratingSubtitles(true);
+
+		try {
+			await new Promise((resolve) => window.setTimeout(resolve, 0));
+			const extractedAudio = await extractWhisperAudioWav(sourcePath);
+			const result = await window.electronAPI.transcribeAudioWithLocalWhisper(
+				extractedAudio.wavData,
+				whisperModelPath,
+			);
+
+			if (!result.success) {
+				toast.error(result.message || "Failed to generate subtitles.");
+				return;
+			}
+
+			const durationMs = Math.max(
+				Math.round(duration * 1000),
+				...(result.chunks ?? []).map((chunk) => Math.round(chunk.timestamp[1] * 1000)),
+			);
+			const chunks = result.chunks ?? [];
+			const generatedSubtitles = buildSubtitleAnnotations(chunks, durationMs, {
+				samples: extractedAudio.samples,
+				sampleRate: extractedAudio.sampleRate,
+			});
+			if (generatedSubtitles.length === 0) {
+				const hasOnlyMetaLabels =
+					chunks.length > 0 && chunks.every((chunk) => isNonSpeechWhisperLabel(chunk.text));
+				toast.error(
+					hasOnlyMetaLabels
+						? "Whisper detected only non-speech labels like “Russian” or “static”. This clip likely has no clean voice track."
+						: "Whisper did not return any subtitle segments.",
+				);
+				return;
+			}
+
+			pushState((prev) => ({
+				annotationRegions: replaceGeneratedSubtitleAnnotations(
+					prev.annotationRegions,
+					generatedSubtitles,
+				),
+			}));
+
+			nextAnnotationZIndexRef.current =
+				Math.max(
+					0,
+					...replaceGeneratedSubtitleAnnotations(annotationRegions, generatedSubtitles).map(
+						(region) => region.zIndex,
+					),
+				) + 1;
+
+			setSelectedAnnotationId(null);
+			toast.success(`Generated ${generatedSubtitles.length} subtitle blocks.`);
+		} catch (error) {
+			toast.error(error instanceof Error ? error.message : "Failed to generate subtitles.");
+		} finally {
+			setIsGeneratingSubtitles(false);
+		}
+	}, [
+		annotationRegions,
+		currentProjectMedia,
+		duration,
+		micAudioSourcePath,
+		pushState,
+		videoSourcePath,
+		whisperModelPath,
+	]);
+
+	const updateGeneratedSubtitles = useCallback(
+		(transform: (subtitles: AnnotationRegion[]) => AnnotationRegion[], successMessage: string) => {
+			const currentGenerated = annotationRegions
+				.filter((annotation) => isGeneratedSubtitleAnnotation(annotation.id))
+				.sort((left, right) => left.startMs - right.startMs);
+
+			if (currentGenerated.length === 0) {
+				toast.info(ts("subtitles.noGenerated"));
+				return;
+			}
+
+			const nextGenerated = transform(currentGenerated);
+			if (JSON.stringify(nextGenerated) === JSON.stringify(currentGenerated)) {
+				toast.info(ts("subtitles.noChanges"));
+				return;
+			}
+
+			const nextAnnotationRegions = replaceGeneratedSubtitleAnnotations(
+				annotationRegions,
+				nextGenerated,
+			);
+			pushState({
+				annotationRegions: nextAnnotationRegions,
+			});
+			nextAnnotationZIndexRef.current =
+				Math.max(0, ...nextAnnotationRegions.map((annotation) => annotation.zIndex)) + 1;
+			setSelectedAnnotationId(null);
+			toast.success(successMessage);
+		},
+		[annotationRegions, pushState, ts],
+	);
+
+	const handleApplySubtitleStylePreset = useCallback(
+		(presetId: SubtitleStylePresetId) => {
+			updateGeneratedSubtitles(
+				(subtitles) => applySubtitleStylePreset(subtitles, presetId),
+				ts("subtitles.styleApplied"),
+			);
+		},
+		[ts, updateGeneratedSubtitles],
+	);
+
+	const handleMergeSubtitleFragments = useCallback(() => {
+		updateGeneratedSubtitles(mergeShortSubtitleAnnotations, ts("subtitles.cleanupMerged"));
+	}, [ts, updateGeneratedSubtitles]);
+
+	const handleSplitSubtitleLines = useCallback(() => {
+		updateGeneratedSubtitles(splitLongSubtitleAnnotations, ts("subtitles.cleanupSplit"));
+	}, [ts, updateGeneratedSubtitles]);
+
+	const handleReplaceSubtitleTerms = useCallback(() => {
+		updateGeneratedSubtitles(applySubtitleTermReplacements, ts("subtitles.cleanupReplaced"));
+	}, [ts, updateGeneratedSubtitles]);
+
+	const handleCleanupSubtitlePunctuation = useCallback(() => {
+		updateGeneratedSubtitles(cleanupSubtitlePunctuation, ts("subtitles.cleanupPunctuation"));
+	}, [ts, updateGeneratedSubtitles]);
+
+	const handleInsertSubtitleTimingOverlay = useCallback(
+		(templateId: SubtitleTimingOverlayTemplateId) => {
+			const overlayDraft = buildSubtitleTimingOverlayDraft(annotationRegions, templateId);
+			if (!overlayDraft) {
+				toast.info(ts("subtitles.overlayUnavailable"));
+				return;
+			}
+
+			const template = getSubtitleTimingOverlayTemplateDefinition(templateId);
+			const id = `annotation-${nextAnnotationIdRef.current++}`;
+			const zIndex = nextAnnotationZIndexRef.current++;
+			const newRegion: AnnotationRegion = {
+				id,
+				zIndex,
+				...overlayDraft,
+			};
+
+			pushState((prev) => ({
+				annotationRegions: [...prev.annotationRegions, newRegion],
+			}));
+			setSelectedAnnotationId(id);
+			setSelectedZoomId(null);
+			setSelectedTrimId(null);
+			setSelectedSpeedId(null);
+			setSelectedAudioTrackId(null);
+			toast.success(ts(template.successKey));
+		},
+		[annotationRegions, pushState, ts],
 	);
 
 	useEffect(() => {
@@ -1099,7 +2703,7 @@ export default function VideoEditor() {
 				unsavedExport.fileName,
 			);
 			if (saveResult.canceled) {
-				toast.info("Export canceled");
+				toast.info("Save dialog canceled. The finished export is still available below.");
 			} else if (saveResult.success && saveResult.path) {
 				setUnsavedExport(null);
 				handleExportSaved(unsavedExport.format === "gif" ? "GIF" : "Video", saveResult.path);
@@ -1119,10 +2723,39 @@ export default function VideoEditor() {
 				return;
 			}
 
+			if (
+				webcamCutoutBackend === "backgroundremover" &&
+				webcamBackgroundMode !== "original" &&
+				webcamVideoSourcePath &&
+				!webcamAiCutoutVideoPath
+			) {
+				toast.error("Generate the AI webcam cutout before exporting with BackgroundRemover.");
+				return;
+			}
+
 			const video = videoPlaybackRef.current?.video;
 			if (!video) {
 				toast.error("Video not ready");
 				return;
+			}
+
+			let exportMicAudioPath = effectiveMicAudioPath;
+			if (micVst3RenderSignature) {
+				try {
+					const renderedMicPath = await ensureRenderedMicVst3Audio();
+					if (!renderedMicPath) {
+						throw new Error("The mic FX stem could not be prepared for export.");
+					}
+					exportMicAudioPath = toFileUrl(renderedMicPath);
+				} catch (error) {
+					console.error("Failed to prepare the mic FX stem for export:", error);
+					toast.error(
+						error instanceof Error
+							? error.message
+							: "Failed to prepare the mic FX stem for export.",
+					);
+					return;
+				}
 			}
 
 			setIsExporting(true);
@@ -1153,28 +2786,44 @@ export default function VideoEditor() {
 					// GIF Export
 					const gifExporter = new GifExporter({
 						videoUrl: videoPath,
-						webcamVideoUrl: webcamVideoPath || undefined,
+						webcamVideoUrl: exportWebcamVideoPath || undefined,
+						webcamAiCutoutVideoUrl: exportWebcamAiCutoutVideoPath || undefined,
 						width: settings.gifConfig.width,
 						height: settings.gifConfig.height,
 						frameRate: settings.gifConfig.frameRate,
 						loop: settings.gifConfig.loop,
 						sizePreset: settings.gifConfig.sizePreset,
-						wallpaper,
+						wallpaper: effectiveWallpaper,
 						zoomRegions,
 						trimRegions,
 						speedRegions,
 						showShadow: shadowIntensity > 0,
 						shadowIntensity,
 						showBlur,
+						mouseSpotlightEnabled,
 						motionBlurAmount,
 						borderRadius,
 						padding,
+						screenFramingMode,
+						screenPosition,
 						videoPadding: padding,
 						cropRegion,
 						annotationRegions,
 						webcamLayoutPreset,
+						webcamBackgroundMode,
+						webcamBackgroundImagePath,
+						webcamBackgroundVideoPath,
+						webcamSegmentationModelPath,
 						webcamMaskShape,
 						webcamPosition,
+						webcamContentPosition,
+						webcamScale,
+						webcamNoiseReduction,
+						webcamCutoutThreshold,
+						webcamCutoutFeather,
+						webcamCutoutBlurStrength,
+						webcamSegmentationQuality,
+						webcamStackPosition,
 						previewWidth,
 						previewHeight,
 						cursorTelemetry,
@@ -1195,7 +2844,7 @@ export default function VideoEditor() {
 
 						if (saveResult.canceled) {
 							setUnsavedExport({ arrayBuffer, fileName, format: "gif" });
-							toast.info("Export canceled");
+							toast.info("Save dialog canceled. The finished GIF is still available below.");
 						} else if (saveResult.success && saveResult.path) {
 							setUnsavedExport(null);
 							handleExportSaved("GIF", saveResult.path);
@@ -1287,27 +2936,49 @@ export default function VideoEditor() {
 
 					const exporter = new VideoExporter({
 						videoUrl: videoPath,
-						webcamVideoUrl: webcamVideoPath || undefined,
+						webcamVideoUrl: exportWebcamVideoPath || undefined,
+						webcamAiCutoutVideoUrl: exportWebcamAiCutoutVideoPath || undefined,
+						micAudioUrl: exportMicAudioPath || undefined,
+						systemAudioUrl: systemAudioPath || undefined,
 						width: exportWidth,
 						height: exportHeight,
 						frameRate: 60,
 						bitrate,
 						codec: "avc1.640033",
-						wallpaper,
+						wallpaper: effectiveWallpaper,
 						zoomRegions,
 						trimRegions,
 						speedRegions,
 						showShadow: shadowIntensity > 0,
 						shadowIntensity,
 						showBlur,
+						mouseSpotlightEnabled,
 						motionBlurAmount,
 						borderRadius,
 						padding,
+						safeZonePreset,
+						screenFramingMode,
+						screenPosition,
 						cropRegion,
 						annotationRegions,
 						webcamLayoutPreset,
+						webcamBackgroundMode,
+						webcamBackgroundImagePath,
+						webcamBackgroundVideoPath,
+						webcamSegmentationModelPath,
 						webcamMaskShape,
 						webcamPosition,
+						webcamContentPosition,
+						webcamScale,
+						webcamNoiseReduction,
+						webcamCutoutThreshold,
+						webcamCutoutFeather,
+						webcamCutoutBlurStrength,
+						webcamSegmentationQuality,
+						webcamStackPosition,
+						micAudio,
+						systemAudio,
+						audioDucking,
 						previewWidth,
 						previewHeight,
 						cursorTelemetry,
@@ -1328,7 +2999,7 @@ export default function VideoEditor() {
 
 						if (saveResult.canceled) {
 							setUnsavedExport({ arrayBuffer, fileName, format: "mp4" });
-							toast.info("Export canceled");
+							toast.info("Save dialog canceled. The finished video is still available below.");
 						} else if (saveResult.success && saveResult.path) {
 							setUnsavedExport(null);
 							handleExportSaved("Video", saveResult.path);
@@ -1361,23 +3032,50 @@ export default function VideoEditor() {
 		},
 		[
 			videoPath,
+			effectiveWebcamVideoPath,
+			exportWebcamVideoPath,
+			exportWebcamAiCutoutVideoPath,
+			webcamAiCutoutVideoPath,
+			webcamCutoutBackend,
+			webcamVideoSourcePath,
 			webcamVideoPath,
-			wallpaper,
+			effectiveMicAudioPath,
+			systemAudioPath,
 			zoomRegions,
 			trimRegions,
 			speedRegions,
 			shadowIntensity,
 			showBlur,
+			mouseSpotlightEnabled,
 			motionBlurAmount,
 			borderRadius,
 			padding,
+			screenFramingMode,
+			screenPosition,
 			cropRegion,
 			annotationRegions,
 			isPlaying,
 			aspectRatio,
 			webcamLayoutPreset,
+			webcamBackgroundMode,
+			webcamBackgroundImagePath,
+			webcamBackgroundVideoPath,
+			webcamSegmentationModelPath,
 			webcamMaskShape,
 			webcamPosition,
+			webcamContentPosition,
+			webcamScale,
+			webcamNoiseReduction,
+			webcamCutoutThreshold,
+			webcamCutoutFeather,
+			webcamCutoutBlurStrength,
+			webcamSegmentationQuality,
+			webcamStackPosition,
+			ensureRenderedMicVst3Audio,
+			micVst3RenderSignature,
+			micAudio,
+			systemAudio,
+			audioDucking,
 			exportQuality,
 			handleExportSaved,
 			cursorTelemetry,
@@ -1556,22 +3254,44 @@ export default function VideoEditor() {
 										}}
 									>
 										<VideoPlayback
-											key={`${videoPath || "no-video"}:${webcamVideoPath || "no-webcam"}`}
+											key={`${videoPath || "no-video"}:${webcamVideoPath || "no-webcam"}:${webcamAiCutoutVideoPath || "no-ai-webcam"}:${webcamCutoutBackend}:${effectiveMicAudioPath || "no-mic"}:${systemAudioPath || "no-system"}`}
 											aspectRatio={aspectRatio}
 											ref={videoPlaybackRef}
 											videoPath={videoPath || ""}
 											webcamVideoPath={webcamVideoPath || undefined}
+											webcamCutoutBackend={webcamCutoutBackend}
+											webcamAiCutoutVideoPath={webcamAiCutoutVideoPath || undefined}
+											micAudioPath={effectiveMicAudioPath || undefined}
+											systemAudioPath={systemAudioPath || undefined}
 											webcamLayoutPreset={webcamLayoutPreset}
+											webcamBackgroundMode={webcamBackgroundMode}
+											webcamBackgroundImagePath={webcamBackgroundImagePath}
+											webcamBackgroundVideoPath={webcamBackgroundVideoPath}
+											webcamSegmentationModelPath={webcamSegmentationModelPath}
 											webcamMaskShape={webcamMaskShape}
 											webcamPosition={webcamPosition}
+											webcamContentPosition={webcamContentPosition}
+											webcamScale={webcamScale}
+											webcamNoiseReduction={webcamNoiseReduction}
+											webcamCutoutThreshold={webcamCutoutThreshold}
+											webcamCutoutFeather={webcamCutoutFeather}
+											webcamCutoutBlurStrength={webcamCutoutBlurStrength}
+											webcamSegmentationQuality={webcamSegmentationQuality}
+											webcamStackPosition={webcamStackPosition}
+											screenFramingMode={screenFramingMode}
+											screenPosition={screenPosition}
+											safeZonePreset={safeZonePreset}
 											onWebcamPositionChange={(pos) => updateState({ webcamPosition: pos })}
 											onWebcamPositionDragEnd={commitState}
+											onScreenFramingModeChange={(mode) => pushState({ screenFramingMode: mode })}
+											onScreenPositionChange={(pos) => updateState({ screenPosition: pos })}
+											onScreenPositionDragEnd={commitState}
 											onDurationChange={setDuration}
 											onTimeUpdate={setCurrentTime}
 											currentTime={currentTime}
 											onPlayStateChange={setIsPlaying}
 											onError={setError}
-											wallpaper={wallpaper}
+											wallpaper={effectiveWallpaper}
 											zoomRegions={zoomRegions}
 											selectedZoomId={selectedZoomId}
 											onSelectZoom={handleSelectZoom}
@@ -1581,6 +3301,7 @@ export default function VideoEditor() {
 											showShadow={shadowIntensity > 0}
 											shadowIntensity={shadowIntensity}
 											showBlur={showBlur}
+											mouseSpotlightEnabled={mouseSpotlightEnabled}
 											motionBlurAmount={motionBlurAmount}
 											borderRadius={borderRadius}
 											padding={padding}
@@ -1593,6 +3314,9 @@ export default function VideoEditor() {
 											onAnnotationPositionChange={handleAnnotationPositionChange}
 											onAnnotationSizeChange={handleAnnotationSizeChange}
 											cursorTelemetry={cursorTelemetry}
+											micAudioMix={micAudio}
+											systemAudioMix={systemAudio}
+											audioDucking={audioDucking}
 										/>
 									</div>
 								</div>
@@ -1644,6 +3368,21 @@ export default function VideoEditor() {
 									onSpeedDelete={handleSpeedDelete}
 									selectedSpeedId={selectedSpeedId}
 									onSelectSpeed={handleSelectSpeed}
+									micAutomationPoints={micAudio.automationPoints}
+									systemAutomationPoints={systemAudio.automationPoints}
+									micWaveform={micWaveformState.data}
+									systemWaveform={systemWaveformState.data}
+									micWaveformLoading={micWaveformState.loading}
+									systemWaveformLoading={systemWaveformState.loading}
+									micSilenceRegions={micSilenceRegions}
+									systemSilenceRegions={systemSilenceRegions}
+									hasMicAudio={Boolean(micAudioPath)}
+									hasSystemAudio={Boolean(systemAudioPath)}
+									selectedAudioTrackId={selectedAudioTrackId}
+									onSelectAudioTrack={setSelectedAudioTrackId}
+									onAudioAutomationPointChange={handleAudioAutomationPointChange}
+									onAudioAutomationPointAdd={handleAudioAutomationPointAdd}
+									onAudioAutomationPointDelete={handleAudioAutomationPointDelete}
 									annotationRegions={annotationRegions}
 									onAnnotationAdded={handleAnnotationAdded}
 									onAnnotationSpanChange={handleAnnotationSpanChange}
@@ -1667,10 +3406,8 @@ export default function VideoEditor() {
 				</div>
 
 				{/* Right section: settings panel */}
-				<div className="flex-[3] min-w-[280px] max-w-[420px] h-full">
+				<div className="flex-[3] min-w-[280px] max-w-[420px] h-full min-h-0">
 					<SettingsPanel
-						selected={wallpaper}
-						onWallpaperChange={(w) => pushState({ wallpaper: w })}
 						selectedZoomDepth={
 							selectedZoomId ? zoomRegions.find((z) => z.id === selectedZoomId)?.depth : null
 						}
@@ -1690,6 +3427,10 @@ export default function VideoEditor() {
 						onShadowChange={(v) => updateState({ shadowIntensity: v })}
 						onShadowCommit={commitState}
 						showBlur={showBlur}
+						mouseSpotlightEnabled={mouseSpotlightEnabled}
+						onMouseSpotlightEnabledChange={(enabled) =>
+							pushState({ mouseSpotlightEnabled: enabled })
+						}
 						onBlurChange={(v) => pushState({ showBlur: v })}
 						motionBlurAmount={motionBlurAmount}
 						onMotionBlurChange={(v) => updateState({ motionBlurAmount: v })}
@@ -1705,14 +3446,134 @@ export default function VideoEditor() {
 						aspectRatio={aspectRatio}
 						hasWebcam={Boolean(webcamVideoPath)}
 						webcamLayoutPreset={webcamLayoutPreset}
-						onWebcamLayoutPresetChange={(preset) =>
-							pushState({
-								webcamLayoutPreset: preset,
-								webcamPosition: preset === "vertical-stack" ? null : webcamPosition,
-							})
+						onWebcamLayoutPresetChange={(preset) => pushState({ webcamLayoutPreset: preset })}
+						webcamBackgroundMode={webcamBackgroundMode}
+						webcamCutoutBackend={webcamCutoutBackend}
+						webcamAiCutoutVideoPath={webcamAiCutoutVideoPath}
+						backgroundRemoverDiagnostics={backgroundRemoverDiagnostics}
+						isLoadingBackgroundRemoverDiagnostics={isLoadingBackgroundRemoverDiagnostics}
+						backgroundRemoverInstallProgress={backgroundRemoverInstallProgress}
+						isInstallingBackgroundRemover={isInstallingBackgroundRemover}
+						isGeneratingWebcamAiCutout={isGeneratingWebcamAiCutout}
+						onRefreshBackgroundRemoverDiagnostics={handleRefreshBackgroundRemoverDiagnostics}
+						onInstallBackgroundRemover={handleInstallBackgroundRemover}
+						onGenerateWebcamAiCutout={handleGenerateWebcamAiCutout}
+						onWebcamCutoutBackendChange={(backend) => {
+							pushState({ webcamCutoutBackend: backend });
+							if (
+								backend === "backgroundremover" &&
+								!webcamAiCutoutVideoPath &&
+								webcamVideoSourcePath &&
+								(backgroundRemoverDiagnostics?.status === "ready" ||
+									backgroundRemoverDiagnostics?.status === "cpu-only")
+							) {
+								void handleGenerateWebcamAiCutout();
+							}
+						}}
+						onWebcamBackgroundModeChange={(mode) => {
+							if (mode === "cutout-image" && !webcamBackgroundImagePath) {
+								void handleSelectWebcamBackgroundImage();
+								return;
+							}
+							if (mode === "cutout-video" && !webcamBackgroundVideoPath) {
+								void handleSelectWebcamBackgroundVideo();
+								return;
+							}
+							pushState({ webcamBackgroundMode: mode });
+						}}
+						webcamBackgroundImagePath={webcamBackgroundImagePath}
+						webcamBackgroundVideoPath={webcamBackgroundVideoPath}
+						webcamSegmentationModelPath={webcamSegmentationModelPath}
+						onSelectWebcamBackgroundImage={handleSelectWebcamBackgroundImage}
+						onSelectWebcamBackgroundVideo={handleSelectWebcamBackgroundVideo}
+						onSelectWebcamSegmentationModel={handleSelectWebcamSegmentationModel}
+						onClearWebcamBackgroundImage={() => pushState({ webcamBackgroundImagePath: null })}
+						onClearWebcamBackgroundVideo={() => pushState({ webcamBackgroundVideoPath: null })}
+						onClearWebcamSegmentationModel={() =>
+							pushState({ webcamSegmentationModelPath: null })
 						}
 						webcamMaskShape={webcamMaskShape}
 						onWebcamMaskShapeChange={(shape) => pushState({ webcamMaskShape: shape })}
+						webcamContentPosition={webcamContentPosition}
+						onWebcamContentPositionChange={(position) =>
+							updateState({ webcamContentPosition: position })
+						}
+						onWebcamContentPositionCommit={commitState}
+						webcamScale={webcamScale}
+						onWebcamScaleChange={(scale) => updateState({ webcamScale: scale })}
+						onWebcamScaleCommit={commitState}
+						webcamNoiseReduction={webcamNoiseReduction}
+						onWebcamNoiseReductionChange={(value) => updateState({ webcamNoiseReduction: value })}
+						onWebcamNoiseReductionCommit={commitState}
+						webcamCutoutThreshold={webcamCutoutThreshold}
+						onWebcamCutoutThresholdChange={(value) => updateState({ webcamCutoutThreshold: value })}
+						onWebcamCutoutThresholdCommit={commitState}
+						webcamCutoutFeather={webcamCutoutFeather}
+						onWebcamCutoutFeatherChange={(value) => updateState({ webcamCutoutFeather: value })}
+						onWebcamCutoutFeatherCommit={commitState}
+						webcamCutoutBlurStrength={webcamCutoutBlurStrength}
+						onWebcamCutoutBlurStrengthChange={(value) =>
+							updateState({ webcamCutoutBlurStrength: value })
+						}
+						onWebcamCutoutBlurStrengthCommit={commitState}
+						webcamSegmentationQuality={webcamSegmentationQuality}
+						onWebcamSegmentationQualityChange={(quality) =>
+							pushState({ webcamSegmentationQuality: quality })
+						}
+						webcamStackPosition={webcamStackPosition}
+						onWebcamStackPositionChange={(position) => pushState({ webcamStackPosition: position })}
+						screenFramingMode={screenFramingMode}
+						onScreenFramingModeChange={(mode) => pushState({ screenFramingMode: mode })}
+						safeZonePreset={safeZonePreset}
+						onSafeZonePresetChange={(preset) => pushState({ safeZonePreset: preset })}
+						hasMicAudio={Boolean(micAudioPath)}
+						hasSystemAudio={Boolean(systemAudioPath)}
+						micAudio={micAudio}
+						systemAudio={systemAudio}
+						micWaveformLoading={micWaveformState.loading}
+						systemWaveformLoading={systemWaveformState.loading}
+						micLoudnessSuggestion={micLoudnessSuggestion}
+						systemLoudnessSuggestion={systemLoudnessSuggestion}
+						selectedAudioTrackId={selectedAudioTrackId}
+						selectedTrimDurationMs={
+							selectedTrimRegion
+								? Math.max(0, selectedTrimRegion.endMs - selectedTrimRegion.startMs)
+								: null
+						}
+						micSilenceRegionCount={micSilenceRegions.length}
+						systemSilenceRegionCount={systemSilenceRegions.length}
+						onApplyLoudnessLeveling={handleApplyLoudnessLeveling}
+						onApplyLoudnessLevelingToAll={handleApplyLoudnessLevelingToAll}
+						isAnalyzingDeadAir={micWaveformState.loading || systemWaveformState.loading}
+						onMuteSelection={handleMuteSelection}
+						onFadeInSelection={handleFadeInSelection}
+						onFadeOutSelection={handleFadeOutSelection}
+						onRemoveDeadAir={handleRemoveDeadAir}
+						trimRegionCount={trimRegions.length}
+						onAutoFadeAroundCuts={handleAutoFadeAroundCuts}
+						availableVst3Plugins={availableVst3Plugins}
+						selectedAvailableVst3PluginId={selectedAvailableVst3PluginId}
+						isScanningVst3Plugins={isScanningVst3Plugins}
+						onSelectedAvailableVst3PluginIdChange={setSelectedAvailableVst3PluginId}
+						onRefreshVst3Plugins={refreshVst3Plugins}
+						onPickCustomVst3Plugin={handlePickCustomVst3Plugin}
+						onAddSelectedVst3PluginToMicChain={handleAddSelectedVst3PluginToMicChain}
+						onToggleMicPluginChainEnabled={handleMicPluginChainEnabledChange}
+						onToggleMicVst3PluginEnabled={handleMicVst3PluginEnabledChange}
+						onToggleMicVst3PluginBypass={handleMicVst3PluginBypassChange}
+						onOpenMicVst3PluginEditor={handleOpenMicVst3PluginEditor}
+						onRemoveMicVst3Plugin={handleRemoveMicVst3Plugin}
+						isOpeningMicVst3PluginId={openingMicVst3PluginId}
+						isRenderingMicVst3Audio={isRenderingMicVst3Audio}
+						micVst3RenderStatusMessage={micVst3RenderStatusMessage}
+						micVst3RenderError={micVst3RenderError}
+						onAudioTrackEnabledChange={handleAudioTrackEnabledChange}
+						onAudioTrackBaseGainChange={handleAudioTrackBaseGainChange}
+						onAudioTrackBaseGainCommit={commitState}
+						onAddAudioAutomationPoint={handleAudioTrackAddAutomationPoint}
+						audioDucking={audioDucking}
+						onAudioDuckingChange={handleAudioDuckingChange}
+						onAudioDuckingCommit={commitState}
 						videoElement={videoPlaybackRef.current?.video || null}
 						exportQuality={exportQuality}
 						onExportQualityChange={setExportQuality}
@@ -1738,6 +3599,18 @@ export default function VideoEditor() {
 								: getAspectRatioValue(aspectRatio),
 						)}
 						onExport={handleOpenExportDialog}
+						whisperModelPath={whisperModelPath}
+						onSelectWhisperModel={handleSelectWhisperModel}
+						onGenerateSubtitles={handleGenerateSubtitles}
+						isGeneratingSubtitles={isGeneratingSubtitles}
+						generatedSubtitleCount={generatedSubtitleCount}
+						onApplySubtitleStylePreset={handleApplySubtitleStylePreset}
+						onMergeSubtitleFragments={handleMergeSubtitleFragments}
+						onSplitSubtitleLines={handleSplitSubtitleLines}
+						onReplaceSubtitleTerms={handleReplaceSubtitleTerms}
+						onCleanupSubtitlePunctuation={handleCleanupSubtitlePunctuation}
+						onInsertSubtitleTimingOverlay={handleInsertSubtitleTimingOverlay}
+						onInsertCtaTemplate={handleInsertCtaTemplate}
 						selectedAnnotationId={selectedAnnotationId}
 						annotationRegions={annotationRegions}
 						onAnnotationContentChange={handleAnnotationContentChange}
@@ -1755,6 +3628,10 @@ export default function VideoEditor() {
 						onSpeedDelete={handleSpeedDelete}
 						unsavedExport={unsavedExport}
 						onSaveUnsavedExport={handleSaveUnsavedExport}
+						exportedFilePath={exportedFilePath}
+						onShowExportedFile={
+							exportedFilePath ? () => void handleShowExportedFile(exportedFilePath) : undefined
+						}
 					/>
 				</div>
 			</div>

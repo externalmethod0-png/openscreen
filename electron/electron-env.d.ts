@@ -126,6 +126,140 @@ interface Window {
 		onMenuSaveProject: (callback: () => void) => () => void;
 		onMenuSaveProjectAs: (callback: () => void) => () => void;
 		getPlatform: () => Promise<string>;
+		getKeyseePluginStatus: (
+			configuredPath?: string | null,
+		) => Promise<import("../src/lib/keyseePlugin").KeyseePluginStatus>;
+		selectWhisperModelPath: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		selectWebcamBackgroundImage: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		selectWebcamBackgroundVideo: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		selectWebcamSegmentationModel: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		scanVst3Plugins: () => Promise<{
+			success: boolean;
+			plugins?: import("../src/components/video-editor/types").Vst3PluginDescriptor[];
+			message?: string;
+			error?: string;
+		}>;
+		selectVst3Plugin: () => Promise<{
+			success: boolean;
+			plugin?: import("../src/components/video-editor/types").Vst3PluginDescriptor;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		showVst3PluginEditor: (
+			pluginPath: string,
+			parameters: import("../src/components/video-editor/types").AudioPluginParameterState[],
+		) => Promise<{
+			success: boolean;
+			plugin?: import("../src/components/video-editor/types").Vst3PluginDescriptor;
+			parameters?: import("../src/components/video-editor/types").AudioPluginParameterState[];
+			message?: string;
+			error?: string;
+		}>;
+		renderVst3AudioChain: (
+			inputPath: string,
+			plugins: import("../src/components/video-editor/types").AudioPluginInstance[],
+		) => Promise<import("./vst3").RenderedVst3AudioChainResult>;
+		getBackgroundRemoverDiagnostics: () => Promise<
+			import("../src/lib/backgroundRemover").BackgroundRemoverDiagnostics
+		>;
+		installBackgroundRemoverRuntime: () => Promise<
+			import("../src/lib/backgroundRemover").BackgroundRemoverInstallResult
+		>;
+		onBackgroundRemoverInstallProgress: (
+			callback: (
+				progress: import("../src/lib/backgroundRemover").BackgroundRemoverInstallProgress,
+			) => void,
+		) => () => void;
+		generateBackgroundRemoverWebcamCutout: (inputPath: string) => Promise<{
+			success: boolean;
+			path?: string;
+			message?: string;
+			error?: string;
+			diagnostics?: import("../src/lib/backgroundRemover").BackgroundRemoverDiagnostics;
+		}>;
+		transcribeWithLocalWhisper: (
+			mediaPath: string,
+			modelPath: string,
+			language?: string | null,
+		) => Promise<{
+			success: boolean;
+			text?: string;
+			chunks?: import("../src/lib/subtitles").WhisperSubtitleChunk[];
+			message?: string;
+			error?: string;
+		}>;
+		transcribeAudioWithLocalWhisper: (
+			audioData: ArrayBuffer,
+			modelPath: string,
+			language?: string | null,
+		) => Promise<{
+			success: boolean;
+			text?: string;
+			chunks?: import("../src/lib/subtitles").WhisperSubtitleChunk[];
+			message?: string;
+			error?: string;
+		}>;
+		selectKeyseeExecutable: () => Promise<{
+			success: boolean;
+			path?: string;
+			canceled?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		launchKeyseePlugin: (
+			configuredPath?: string | null,
+		) => Promise<{
+			success: boolean;
+			path?: string;
+			autoDetected?: boolean;
+			message?: string;
+			error?: string;
+		}>;
+		getSocialPublishingState: () => Promise<
+			import("../src/lib/socialPublishing").SocialPublishingState
+		>;
+		saveSocialProviderConfig: (
+			providerId: import("../src/lib/socialPublishing").SocialProviderId,
+			config: import("../src/lib/socialPublishing").SocialProviderConfigRecord,
+		) => Promise<import("../src/lib/socialPublishing").SocialMutationResult>;
+		connectSocialProvider: (
+			providerId: import("../src/lib/socialPublishing").SocialProviderId,
+		) => Promise<import("../src/lib/socialPublishing").SocialMutationResult>;
+		disconnectSocialProvider: (
+			providerId: import("../src/lib/socialPublishing").SocialProviderId,
+		) => Promise<import("../src/lib/socialPublishing").SocialMutationResult>;
+		selectSocialProviderAccount: (
+			providerId: import("../src/lib/socialPublishing").SocialProviderId,
+			accountId: string,
+		) => Promise<import("../src/lib/socialPublishing").SocialMutationResult>;
+		publishSocialExport: (
+			request: import("../src/lib/socialPublishing").SocialPublishRequest,
+		) => Promise<import("../src/lib/socialPublishing").SocialPublishBatchResult>;
 		revealInFolder: (
 			filePath: string,
 		) => Promise<{ success: boolean; error?: string; message?: string }>;

@@ -9,6 +9,7 @@
 	"hints": {
 		"pressZoom": "Press Z to add zoom",
 		"pressTrim": "Press T to add trim",
+		"generatedSubtitles": "Generate subtitles to populate this row",
 		"pressAnnotation": "Press A to add annotation",
 		"pressSpeed": "Press S to add speed"
 	},
@@ -18,9 +19,14 @@
 		"zoomItem": "Zoom {{index}}",
 		"trimItem": "Trim {{index}}",
 		"speedItem": "Speed {{index}}",
+		"subtitleItem": "Subtitle",
 		"annotationItem": "Annotation",
 		"imageItem": "Image",
 		"emptyText": "Empty text"
+	},
+	"rows": {
+		"subtitles": "SUB",
+		"overlays": "OVR"
 	},
 	"emptyState": {
 		"noVideo": "No Video Loaded",

@@ -22,8 +22,28 @@
   ],
   "extraResources": [
     {
+      "from": "scripts",
+      "to": "scripts"
+    },
+    {
       "from": "public/wallpapers",
       "to": "assets/wallpapers"
+    },
+    {
+      "from": "public/mediapipe",
+      "to": "assets/mediapipe"
+    },
+    {
+      "from": "public/models",
+      "to": "assets/models"
+    },
+    {
+      "from": "resources/plugins/keysee",
+      "to": "plugins/keysee"
+    },
+    {
+      "from": "vendor/const-whisper-cli/unpacked",
+      "to": "whisper-cli"
     }
   ],
   "publish": [{"provider": "github"}],
@@ -58,7 +78,10 @@
     "target": [
       "nsis"
     ],
-    "icon": "icons/icons/win/icon.ico"
+    "icon": "icons/icons/win/icon.ico",
+    "signAndEditExecutable": false,
+    "signExts": [],
+    "verifyUpdateCodeSignature": false
   },
   "nsis": {
     "oneClick": false,

@@ -2,6 +2,7 @@ import type { ExportFormat, ExportQuality } from "@/lib/exporter";
 import type { AspectRatio } from "@/utils/aspectRatioUtils";
 
 const PREFS_KEY = "openscreen_user_preferences";
+const CURRENT_PREFS_VERSION = 3;
 
 const VALID_ASPECT_RATIOS: readonly string[] = [
 	"16:9",
@@ -23,13 +24,16 @@ export interface UserPreferences {
 	exportQuality: ExportQuality;
 	/** Default export format */
 	exportFormat: ExportFormat;
+	/** Last selected local Whisper model file or folder */
+	whisperModelPath: string | null;
 }
 
 const DEFAULT_PREFS: UserPreferences = {
-	padding: 50,
-	aspectRatio: "16:9",
+	padding: 0,
+	aspectRatio: "native",
 	exportQuality: "good",
 	exportFormat: "mp4",
+	whisperModelPath: null,
 };
 
 function safeJsonParse(text: string | null): Record<string, unknown> | null {
@@ -54,8 +58,16 @@ export function loadUserPreferences(): UserPreferences {
 	}
 	if (!raw || typeof raw !== "object") return { ...DEFAULT_PREFS };
 
+	const storedVersion =
+		typeof raw.version === "number" && Number.isFinite(raw.version) ? raw.version : 0;
+	const shouldUpgradeLegacyFullscreenDefaults =
+		storedVersion < CURRENT_PREFS_VERSION &&
+		(raw.padding === undefined || raw.padding === 50) &&
+		(raw.aspectRatio === undefined || raw.aspectRatio === "16:9");
+
 	return {
 		padding:
+			!shouldUpgradeLegacyFullscreenDefaults &&
 			typeof raw.padding === "number" &&
 			Number.isFinite(raw.padding) &&
 			raw.padding >= 0 &&
@@ -63,7 +75,9 @@ export function loadUserPreferences(): UserPreferences {
 				? raw.padding
 				: DEFAULT_PREFS.padding,
 		aspectRatio:
-			typeof raw.aspectRatio === "string" && VALID_ASPECT_RATIOS.includes(raw.aspectRatio)
+			!shouldUpgradeLegacyFullscreenDefaults &&
+			typeof raw.aspectRatio === "string" &&
+			VALID_ASPECT_RATIOS.includes(raw.aspectRatio)
 				? (raw.aspectRatio as AspectRatio)
 				: DEFAULT_PREFS.aspectRatio,
 		exportQuality:
@@ -76,6 +90,10 @@ export function loadUserPreferences(): UserPreferences {
 			raw.exportFormat === "gif" || raw.exportFormat === "mp4"
 				? (raw.exportFormat as ExportFormat)
 				: DEFAULT_PREFS.exportFormat,
+		whisperModelPath:
+			typeof raw.whisperModelPath === "string" && raw.whisperModelPath.trim()
+				? raw.whisperModelPath
+				: null,
 	};
 }
 
@@ -85,7 +103,7 @@ export function loadUserPreferences(): UserPreferences {
  */
 export function saveUserPreferences(partial: Partial<UserPreferences>): void {
 	const current = loadUserPreferences();
-	const merged = { ...current, ...partial };
+	const merged = { ...current, ...partial, version: CURRENT_PREFS_VERSION };
 	try {
 		localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
 	} catch {
